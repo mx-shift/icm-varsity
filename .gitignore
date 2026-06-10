@@ -81,3 +81,11 @@ webtalk*.log
 webtalk*.xml
 usage_statistics_webtalk.html
 *.os/
+
+# ---- DOS tool build artifacts (rebuild from source) ----
+tools/**/*.EXE
+tools/**/*.exe
+tools/**/*.OBJ
+tools/**/*.obj
+tools/**/*.MAP
+tools/**/*.map
