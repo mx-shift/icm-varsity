@@ -47,7 +47,12 @@ project set "Create Binary Configuration File" "false" -process "Generate Progra
 # Map
 project set "Pack I/O Registers/Latches into IOBs" "For Inputs and Outputs" -process "Map"
 project set "Register Duplication" "On" -process "Map"
-project set "Starting Placer Cost Table (1-100)" "2" -process "Map"
+# Placer cost table 10 (not the original 2): a cost-table sweep showed table 2
+# misses the 110 MHz CLKFX constraint by ~0.45 ns (34 setup errors) purely from
+# a poor placement seed on the route-dominated microcode-ROM -> ALU -> EU-reg
+# path, while table 10 meets it with ~+0.32 ns margin (achieved 8.770 ns, ~114
+# MHz). No RTL change. If a netlist change reopens timing, re-sweep.
+project set "Starting Placer Cost Table (1-100)" "10" -process "Map"
 # Synthesis
 project set "Optimization Goal" "Speed" -process "Synthesize - XST"
 
