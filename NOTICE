@@ -1,0 +1,46 @@
+ICM Varsity
+===========
+
+This project is a derivative work of the MicroCore Labs MCL86jr, an FPGA
+8088 CPU-replacement core for the IBM PCjr, created by Ted Fried (MicroCore
+Labs).
+
+  Upstream:  https://github.com/MicroCoreLabs/Projects  (MCL86jr/ and MCL86/)
+             https://www.MicroCoreLabs.com
+
+The upstream sources are licensed under the MIT License (per-file headers,
+Copyright (c) 2020 Ted Fried, MicroCore Labs). Those notices are retained in
+every file copied here, as the license requires.
+
+Modifications in this repository are Copyright (c) 2026 Interim Computer
+Museum, also under the MIT License (see LICENSE). Some of the correctness
+fixes made when the upstream code was first imported here were offered
+upstream as pull request "Mcl86jr correctness fixes":
+
+  https://github.com/MicroCoreLabs/Projects/pull/55   (open/unmerged)
+
+Nothing else in this repository was offered upstream.
+
+File origins
+------------
+  rtl/icm_varsity.v      Upstream MCL86jr.v (the top level), with the
+                         module/file renamed to icm_varsity.
+  rtl/eu.v               Upstream MCL86 execution unit, with ICM Revision 4.0
+                         (IRET interrupt-recognition fix) at import.
+  rtl/biu_min.v          Upstream MCL86 minimum-mode BIU, with ICM Revision
+                         2.0 (cosim-validated correctness fixes) at import.
+  microcode/icm_varsity_microcode.txt
+                         Upstream microcode through Revision 4.0, with ICM
+                         Revisions 5.0-7.0 at import. Assembled to the EU ROM
+                         init at build time.
+  ipcore/*.xco, constraints/*.ucf
+                         Upstream CORE Generator IP and pin/timing
+                         constraints (carry no per-file license header).
+
+Every other file is original to this project (Interim Computer Museum). The
+commit history records every change made here after the import.
+
+Ted Fried's MCL86 design is credited by name in the file headers and
+above. Identifiers in the code (module and signal names) use this
+project's own names, and the board/product identity is renamed from
+"MCL86jr" to "ICM Varsity".
