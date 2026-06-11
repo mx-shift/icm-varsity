@@ -20183,7 +20183,7 @@ x
 #  Reached from the 0x010F dispatch entry. When the feature bit is
 #  clear, 0F behaves as POP CS (8086). When set, 0F becomes a two-byte
 #  opcode prefix: consume 0F, fetch the second byte, and dispatch it.
-#  Defined: RDMSR (0F 32) and WRMSR (0F 30); all others hang.
+#  Defined: CPUID (0F A2), RDMSR (0F 32) and WRMSR (0F 30); all others hang.
 #
 # -----------------------------------------------------
 #
@@ -20248,8 +20248,23 @@ p 00 00000 00001 0F8B
 p 01 00000 00001 1002
 p 01 00000 00001 0F8A
 #
-# Dispatch the second byte: the RDMSR/WRMSR compare block at 0x0F94
+# Load r0 with 0x00A2 (CPUID second-byte) for compare
 p 00 00000 00001 0F8C
+p 01 00000 00001 59FF
+p 01 00000 00001 00A2
+#
+# Dummy = r0 XOR {0,PFQ_TOP_BYTE}  (zero if second byte == 0xA2)
+p 00 00000 00001 0F8D
+p 01 00000 00001 6E94
+p 01 00000 00001 0000
+#
+# If zero (CPUID 0F A2) jump to the CPUID handler (0x0F92)
+p 00 00000 00001 0F8E
+p 01 00000 00001 1002
+p 01 00000 00001 0F92
+#
+# Not CPUID: fall through to the RDMSR/WRMSR compare block at 0x0F94
+p 00 00000 00001 0F8F
 p 01 00000 00001 1000
 p 01 00000 00001 0F94
 #
@@ -20258,17 +20273,23 @@ p 00 00000 00001 0F90
 p 01 00000 00001 1000
 p 01 00000 00001 0F90
 #
+# CPUID handler: execute the CPUID micro-op (word bit 31 = 0x80000000) --
+# reads AX as the leaf selector, writes AX:BX:CX:DX from the leaf ROM.
+p 00 00000 00001 0F92
+p 01 00000 00001 8000
+p 01 00000 00001 0000
+#
 # Consume the second opcode byte and redispatch the next instruction.  The
 # shared prefix-fetch path at 0x00DE advances the PFQ past the current
-# top byte and returns to the opcode dispatch.  Shared by RDMSR and
-# WRMSR (their handlers jump here).
+# top byte and returns to the opcode dispatch.  Shared by CPUID, RDMSR
+# and WRMSR (their handlers jump here).
 p 00 00000 00001 0F93
 p 01 00000 00001 1000
 p 01 00000 00001 00DE
 #
 # -----------------------------------------------------
 #  RDMSR (0F 32) / WRMSR (0F 30) dispatch + handlers.
-#  Reached from 0x0F8C.  Compares the second byte
+#  Reached from 0x0F8F when the second byte is not 0xA2.  Compares the second byte
 #  against 0x32 (RDMSR) and 0x30 (WRMSR); anything else hangs at the
 #  shared illegal stub 0x0F90.  The handlers then dispatch on the MSR
 #  index in CX: an index with no MSR behind it reads as DX:AX = 0, and

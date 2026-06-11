@@ -44,6 +44,13 @@ echo "==> Assembling microcode ($("$PYTHON" --version 2>&1)) ..."
     microcode/icm_varsity_microcode.txt \
     --coe "$BUILD/ipcore/icm_varsity_microcode.coe"
 
+# --- 3a. Build-stamp the CPUID version leaves (rtl/eu_cpuid_data.vh, git-ignored,
+#         included by eu.v) from git describe. ---
+# (cwd is $REPO here; avoid `git -C`, unsupported by the VM's git 1.7.1)
+GIT_VERSION=$(git describe --tags --dirty --always 2>/dev/null || echo unknown)
+"$PYTHON" scripts/gen_cpuid_data.py "$GIT_VERSION" rtl/eu_cpuid_data.vh
+echo "==> CPUID version stamp: $GIT_VERSION"
+
 # --- 4. Stage the IP definitions beside the generated .coe ---
 cp ipcore/EU4Kx32.xco ipcore/spartan6_pll.xco "$BUILD/ipcore/"
 

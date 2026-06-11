@@ -94,3 +94,6 @@ tools/**/*.map
 sim/obj_dir*
 sim/microcode.mem
 *.mem
+
+# Build-stamped CPUID version (generated)
+rtl/eu_cpuid_data.vh

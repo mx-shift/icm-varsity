@@ -19,7 +19,12 @@ python3 "$REPO/microcode/ucode_assembler.py" assemble \
     "$REPO/microcode/icm_varsity_microcode.txt" \
     --mem microcode.mem
 
+# Build-stamp the CPUID version leaves from git.
+GIT_VERSION=$(cd "$REPO" && git describe --tags --dirty --always 2>/dev/null || echo unknown)
+python3 "$REPO/scripts/gen_cpuid_data.py" "$GIT_VERSION" "$REPO/rtl/eu_cpuid_data.vh"
+
 verilator --cc --exe --build -O3 \
+    -I"$REPO/rtl" \
     --top-module tb_top \
     --x-assign fast --x-initial fast \
     -CFLAGS '-O3 -std=c++17 -march=native' \
