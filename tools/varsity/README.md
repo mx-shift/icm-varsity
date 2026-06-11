@@ -13,30 +13,57 @@ write to physical address `0xFFFF0`** (`rtl/biu_min.v`):
 |-----|------|---------|
 | 0 | `0x01` | **fast clock** — removes the 8088-timing clock stretch (full FPGA speed) |
 | 1 | `0x02` | **fast SRAM** — posted-write fast SRAM controller |
-| 2–7 | — | reserved |
+| 2 | `0x04` | **extension prefix** — `0F` is a 2-byte opcode prefix (CPUID / RDMSR / WRMSR) instead of `POP CS` |
+| 3–6 | — | reserved |
+| 7 | `0x80` | write mode of the `0xFFFF0` path: 0 = load the byte, 1 = OR bits 6–0 in |
 
 `0xFFFF0` is the CPU reset vector (`F000:FFF0`) in ROM space: the BIU snoops the
 write cycle and latches the byte; on a stock PC/PCjr the write lands harmlessly
 on ROM and does nothing.
 
-The register is **write-only** — no hardware read-back — so the tool sets bits
-but cannot report the current state, and a subcommand writes the *whole*
-register. Once independent features exist, a read-back path would let each
-subcommand read-modify-write without clobbering the others.
+The `0xFFFF0` snoop path is **write-only**: it can't report the current state.
+A byte with bit 7 clear replaces the whole register; with bit 7 set, bits 6–0
+are ORed in (so `0x84` turns the extension prefix on and leaves the fast bits
+alone). The accelerator also exposes the register through **RDMSR/WRMSR**
+(`0F 32` / `0F 30`, under the extension prefix), giving a read-back. RDMSR/WRMSR
+use the x86 MSR ABI adapted to 16-bit: `CX` = MSR index, `DX:AX` = value; index
+`0` is the feature register. An index with no MSR behind it reads as 0 and
+ignores writes.
 
 ## Usage
 
 ```
 VARSITY                 show help
-VARSITY FAST [ON]       fast clock + fast SRAM      (writes 0x03)
-VARSITY FAST OFF        compatible 8088-timed mode  (writes 0x00)
-VARSITY FAST CLK        fast clock only             (writes 0x01)
-VARSITY FAST SRAM       fast SRAM only              (writes 0x02)
-VARSITY SET NN          write raw feature byte NN (hex; accepts 0xNN / =NN)
+VARSITY FAST [ON]       fast clock + fast SRAM
+VARSITY FAST OFF        compatible 8088-timed mode
+VARSITY FAST CLK        fast clock only
+VARSITY FAST SRAM       fast SRAM only
+VARSITY EXT ON|OFF      leave the 0F extension prefix (bit 2) on or off for other programs
+VARSITY VER | ID        print model name + gateware version (via CPUID)
+VARSITY MSR N [V]       read MSR N (RDMSR), or write V to it (WRMSR); N, V hex
+VARSITY SET NN          write raw feature byte NN (hex; via the 0xFFFF0 snoop; NN >= 80: OR mode)
 VARSITY ? | HELP        help
 ```
 
+Every command except `SET` uses `0F`-prefixed instructions, and each one
+handles the prefix itself; **no command needs `EXT ON` first**. It checks
+whether the prefix is on, using a probe that is harmless either way (with the
+prefix off, or on stock hardware, `0F` is `POP CS`). If it is off, the command
+turns it on with an OR-mode write (`0x84`). It then reads the register back,
+checks the CPUID vendor, does its work, and writes back exactly what it found.
+So the prefix and the fast bits end as they were, except where the command is
+meant to change them (`FAST`, `EXT`, `MSR` writes). On a machine without the
+accelerator, each command stops with "accelerator not detected".
+
 Put `VARSITY FAST ON` in `AUTOEXEC.BAT`, or run it by hand.
+
+`VARSITY VER` issues `CPUID` (`0F A2`), checks the `SeeICM` vendor signature,
+and prints the model name and the build-stamped git version. CPUID uses Turbo
+C's `__emit__(0x0F, 0xA2)` + pseudo-registers (no TASM needed).
+
+The prefix probe, the OR-mode enable and the restore are checked against the
+CPU core in `sim/build_ext_test.sh`, from every starting state of the prefix
+and fast bits.
 
 ## Adding a feature
 
