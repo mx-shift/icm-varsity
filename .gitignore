@@ -89,3 +89,8 @@ tools/**/*.OBJ
 tools/**/*.obj
 tools/**/*.MAP
 tools/**/*.map
+
+# ---- Verilator cosim build artifacts ----
+sim/obj_dir*
+sim/microcode.mem
+*.mem
