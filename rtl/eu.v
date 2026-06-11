@@ -329,14 +329,22 @@ assign eu_alu_out = (eu_opcode_type==3'h2) ? eu_alu2 :
 
 
 
-// Generate 16-bit full adder for the EU
-assign carry[0] = 1'b0;
+// 16-bit adder for the EU.  Written as a single straight addition so XST infers
+// the Spartan-6 dedicated CARRY4 fast-carry chain instead of a LUT ripple-carry
+// (the ripple adder was the 110 MHz critical path).  The intermediate carries
+// the flag logic samples (carry[4]=AF, carry[7], carry[8]=byte CF, carry[15],
+// carry[16]=word CF) are recovered algebraically from the full-adder identity
+// carry-in[i] = sum[i] ^ a[i] ^ b[i]; carry[16] is the addition's carry-out.
+// This is bit-for-bit identical to a ripple-carry adder but off the slow path.
+wire [16:0] eu_add_sum16 = {1'b0, eu_operand0} + {1'b0, eu_operand1};
+assign adder_out = eu_add_sum16[15:0];
+assign carry[0]  = 1'b0;
+assign carry[16] = eu_add_sum16[16];
 genvar i;
 generate
-  for (i=0; i < 16; i=i+1)
-    begin : GEN_ADDER
-      assign adder_out[i] =  eu_operand0[i] ^ eu_operand1[i] ^ carry[i];
-      assign carry[i+1]   = (eu_operand0[i] & eu_operand1[i]) | (eu_operand0[i] & carry[i]) | (eu_operand1[i] & carry[i]);
+  for (i=1; i < 16; i=i+1)
+    begin : GEN_CARRY
+      assign carry[i] = adder_out[i] ^ eu_operand0[i] ^ eu_operand1[i];
     end
 endgenerate
 
