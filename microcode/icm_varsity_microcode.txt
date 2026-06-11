@@ -18945,7 +18945,7 @@ p 01 00000 00001 040F
 #
 p 00 00000 00001 010F
 p 01 00000 00001 1000
-p 01 00000 00001 045C
+p 01 00000 00001 0F80
 #
 #
 p 00 00000 00001 0110
@@ -20170,4 +20170,229 @@ p 01 00000 00010 0000
 d 1000
 #
 x
+#
+
+
+
+
+
+
+--------------------------------------------------------------------
+#
+#  0x0F extension prefix dispatch (feature_reg[2] = "0F is prefix")
+#  Reached from the 0x010F dispatch entry. When the feature bit is
+#  clear, 0F behaves as POP CS (8086). When set, 0F becomes a two-byte
+#  opcode prefix: consume 0F, fetch the second byte, and dispatch it.
+#  Defined: RDMSR (0F 32) and WRMSR (0F 30); all others hang.
+#
+# -----------------------------------------------------
+#
+# Isolate feature bit system_signals[10] (0x0400) into Dummy
+p 00 00000 00001 0F80
+p 01 00000 00001 4EEF
+p 01 00000 00001 0400
+#
+# If zero (feature OFF) jump to POP CS handler 0x045C
+p 00 00000 00001 0F81
+p 01 00000 00001 1002
+p 01 00000 00001 045C
+#
+# (feature ON) advance PFQ past 0F and fetch second byte.
+# Write clock count=2 to BIU Dataout
+p 00 00000 00001 0F82
+p 01 00000 00001 5FFF
+p 01 00000 00001 C01C
+#
+# Strobe BIU - Set clock counter
+p 00 00000 00001 0F83
+p 01 00000 00001 5DDF
+p 01 00000 00001 2000
+#
+# Debounce BIU Strobe
+p 00 00000 00001 0F84
+p 01 00000 00001 4DDF
+p 01 00000 00001 CFFF
+#
+# Strobe BIU - Fetch Opcode and set QS[1:0]
+p 00 00000 00001 0F85
+p 01 00000 00001 5DDF
+p 01 00000 00001 1004
+#
+# Debounce BIU Strobe
+p 00 00000 00001 0F86
+p 01 00000 00001 4DDF
+p 01 00000 00001 CFF3
+#
+# Isolate clock-counter-zero bit
+p 00 00000 00001 0F87
+p 01 00000 00001 4CEF
+p 01 00000 00001 1000
+#
+# If nonzero jump to PFQ-wait-then-dispatch (0x0F8A)
+p 00 00000 00001 0F88
+p 01 00000 00001 1001
+p 01 00000 00001 0F8A
+#
+# Else retest the clock counter
+p 00 00000 00001 0F89
+p 01 00000 00001 1000
+p 01 00000 00001 0F87
+#
+# PFQ-wait: isolate PFQ EMPTY bit into Dummy
+p 00 00000 00001 0F8A
+p 01 00000 00001 4EEF
+p 01 00000 00001 0080
+#
+# If zero (queue empty) loop to wait
+p 00 00000 00001 0F8B
+p 01 00000 00001 1002
+p 01 00000 00001 0F8A
+#
+# Dispatch the second byte: the RDMSR/WRMSR compare block at 0x0F94
+p 00 00000 00001 0F8C
+p 01 00000 00001 1000
+p 01 00000 00001 0F94
+#
+# Hang stub (illegal 0F xx): jump to self
+p 00 00000 00001 0F90
+p 01 00000 00001 1000
+p 01 00000 00001 0F90
+#
+# Consume the second opcode byte and redispatch the next instruction.  The
+# shared prefix-fetch path at 0x00DE advances the PFQ past the current
+# top byte and returns to the opcode dispatch.  Shared by RDMSR and
+# WRMSR (their handlers jump here).
+p 00 00000 00001 0F93
+p 01 00000 00001 1000
+p 01 00000 00001 00DE
+#
+# -----------------------------------------------------
+#  RDMSR (0F 32) / WRMSR (0F 30) dispatch + handlers.
+#  Reached from 0x0F8C.  Compares the second byte
+#  against 0x32 (RDMSR) and 0x30 (WRMSR); anything else hangs at the
+#  shared illegal stub 0x0F90.  The handlers then dispatch on the MSR
+#  index in CX: an index with no MSR behind it reads as DX:AX = 0, and
+#  a write to it is ignored.
+# -----------------------------------------------------
+#
+# Load r0 with 0x0032 (RDMSR second byte) for compare
+p 00 00000 00001 0F94
+p 01 00000 00001 59FF
+p 01 00000 00001 0032
+#
+# Dummy = r0 XOR {0,PFQ_TOP_BYTE}  (zero if second byte == 0x32)
+p 00 00000 00001 0F95
+p 01 00000 00001 6E94
+p 01 00000 00001 0000
+#
+# If zero (RDMSR 0F 32) jump to the RDMSR handler (0x0F9C)
+p 00 00000 00001 0F96
+p 01 00000 00001 1002
+p 01 00000 00001 0F9C
+#
+# Load r0 with 0x0030 (WRMSR second byte) for compare
+p 00 00000 00001 0F97
+p 01 00000 00001 59FF
+p 01 00000 00001 0030
+#
+# Dummy = r0 XOR {0,PFQ_TOP_BYTE}  (zero if second byte == 0x30)
+p 00 00000 00001 0F98
+p 01 00000 00001 6E94
+p 01 00000 00001 0000
+#
+# If zero (WRMSR 0F 30) jump to the WRMSR handler (0x0F9E)
+p 00 00000 00001 0F99
+p 01 00000 00001 1002
+p 01 00000 00001 0F9E
+#
+# Else (undefined 0F xx) jump to the shared illegal hang stub 0x0F90
+p 00 00000 00001 0F9A
+p 01 00000 00001 1000
+p 01 00000 00001 0F90
+#
+# RDMSR handler: the RDMSR index dispatch at 0x0FB0
+p 00 00000 00001 0F9C
+p 01 00000 00001 1000
+p 01 00000 00001 0FB0
+#
+# WRMSR handler: the WRMSR index dispatch at 0x0FA0
+p 00 00000 00001 0F9E
+p 01 00000 00001 1000
+p 01 00000 00001 0FA0
+#
+# -----------------------------------------------------
+#  WRMSR MSR-index dispatch (CX selects the MSR).
+# -----------------------------------------------------
+#
+# r0 = 0x0000 (compare CX == 0)
+p 00 00000 00001 0FA0
+p 01 00000 00001 59FF
+p 01 00000 00001 0000
+#
+# Dummy = CX XOR r0  (zero if CX == 0)
+p 00 00000 00001 0FA1
+p 01 00000 00001 6E29
+p 01 00000 00001 0000
+#
+# If zero (index 0) jump to the feature-register write (0x0FA8)
+p 00 00000 00001 0FA2
+p 01 00000 00001 1002
+p 01 00000 00001 0FA8
+#
+# Unassigned index: ignore the write, redispatch via the shared tail
+p 00 00000 00001 0FA3
+p 01 00000 00001 1000
+p 01 00000 00001 0F93
+#
+# Feature-register write: extended micro-op sub-op 2 (0x80000002) -- strobes
+# AX[7:0] into feature_reg (EU_FEATURE_WR in eu.v).
+p 00 00000 00001 0FA8
+p 01 00000 00001 8000
+p 01 00000 00001 0002
+#
+p 00 00000 00001 0FA9
+p 01 00000 00001 1000
+p 01 00000 00001 0F93
+#
+# -----------------------------------------------------
+#  RDMSR MSR-index dispatch (CX selects the MSR).
+# -----------------------------------------------------
+#
+# r0 = 0x0000 (compare CX == 0)
+p 00 00000 00001 0FB0
+p 01 00000 00001 59FF
+p 01 00000 00001 0000
+#
+# Dummy = CX XOR r0  (zero if CX == 0)
+p 00 00000 00001 0FB1
+p 01 00000 00001 6E29
+p 01 00000 00001 0000
+#
+# If nonzero (not index 0) jump to the read-as-zero path (0x0FAC)
+p 00 00000 00001 0FB2
+p 01 00000 00001 1001
+p 01 00000 00001 0FAC
+#
+# Index 0: feature-register read -- sub-op 1 (0x80000001).
+p 00 00000 00001 0FB3
+p 01 00000 00001 8000
+p 01 00000 00001 0001
+#
+p 00 00000 00001 0FB4
+p 01 00000 00001 1000
+p 01 00000 00001 0F93
+#
+# Unassigned index: read as zero.  AX = 0 ...
+p 00 00000 00001 0FAC
+p 01 00000 00001 50FF
+p 01 00000 00001 0000
+#
+# ... DX = 0
+p 00 00000 00001 0FAD
+p 01 00000 00001 53FF
+p 01 00000 00001 0000
+#
+p 00 00000 00001 0FAE
+p 01 00000 00001 1000
+p 01 00000 00001 0F93
 #

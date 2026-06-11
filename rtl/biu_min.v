@@ -74,6 +74,8 @@ module biu_min
 
     input  [15:0]       EU_BIU_COMMAND,         // EU to BIU Signals
     input  [15:0]       EU_BIU_DATAOUT,
+    input               EU_FEATURE_WR,          // WRMSR: load feature_reg when high
+    input  [7:0]        EU_FEATURE_DATA,        // WRMSR: feature byte from the EU
     input  [15:0]       EU_REGISTER_R3,
     input               EU_PREFIX_LOCK,
 
@@ -96,6 +98,7 @@ module biu_min
     output [15:0]       BIU_REGISTER_RM,
     output [15:0]       BIU_REGISTER_REG,
     output [15:0]       BIU_RETURN_DATA,
+    output [7:0]        BIU_FEATURE,            // Feature bits to EU (bit2 = "0F is extension prefix")
 
     output reg [18:0]   SRAM_A,
     output reg          SRAM_D_OE,
@@ -229,6 +232,7 @@ wire [7:0]  pfq_top_byte_int;
 // Outputs to the EU
 //
 assign BIU_DONE                 = biu_done_int;
+assign BIU_FEATURE              = feature_reg;
 assign PFQ_EMPTY                = pfq_empty;
 assign PFQ_ADDR_OUT             = pfq_addr_out_d1;
 assign BIU_SEGMENT              = biu_segment;
@@ -556,6 +560,12 @@ else
       end
 
 
+    // WRMSR (0F 30) feature-register write path: a direct EU strobe loads
+    // feature_reg, independent of the BIU state machine and the 0xFFFF0
+    // memory-write snoop below.  Idempotent if held across multiple core
+    // clocks (the EU asserts it for the WRMSR micro-op's duration).
+    if (EU_FEATURE_WR==1'b1) feature_reg <= EU_FEATURE_DATA;
+
     // 8088 BIU State Machine
     // ----------------------
 
@@ -722,8 +732,13 @@ else
 
       // Feature checks
       8'h01 : begin
-                // Snoop memory writes to certain addresses within the PCjr's ROM
-                if (s_bits[2:0]==3'b110 && addr_out_temp==20'hFFFF0) feature_reg <= EU_BIU_DATAOUT[7:0];
+                // Snoop memory writes to certain addresses within the PCjr's ROM.
+                // Bit 7 of the byte selects the write mode: 0 = load the byte, 1 =
+                // OR bits 6:0 in (e.g. 0x84 turns the extension prefix on without
+                // touching the fast bits, which can't be read back until it is on).
+                if (s_bits[2:0]==3'b110 && addr_out_temp==20'hFFFF0)
+                  feature_reg <= EU_BIU_DATAOUT[7] ? (feature_reg | {1'b0, EU_BIU_DATAOUT[6:0]})
+                                                   : EU_BIU_DATAOUT[7:0];
 
                 SRAM_A[18:0] <= addr_out_temp[18:0];
 

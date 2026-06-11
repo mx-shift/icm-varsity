@@ -65,6 +65,8 @@ module eu_core
     output [15:0]       EU_REGISTER_R3,
     output              EU_PREFIX_LOCK,
     output              EU_FLAG_I,
+    output              EU_FEATURE_WR,          // WRMSR: strobe to load feature_reg
+    output [7:0]        EU_FEATURE_DATA,        // WRMSR: feature byte (= AX[7:0])
 
 
     input               BIU_DONE,               // BIU to EU Signals
@@ -85,7 +87,9 @@ module eu_core
     input [15:0]        BIU_REGISTER_DS,
     input [15:0]        BIU_REGISTER_RM,
     input [15:0]        BIU_REGISTER_REG,
-    input [15:0]        BIU_RETURN_DATA
+    input [15:0]        BIU_RETURN_DATA,
+
+    input [7:0]         BIU_FEATURE             // Feature bits (bit2 = "0F is extension prefix")
 
   );
 
@@ -127,6 +131,8 @@ wire eu_flag_a;
 wire eu_flag_p;
 wire eu_flag_c;
 wire eu_opcode_jump_call;
+wire eu_op_ext;                    // Microcode word bit 31 = extended micro-op
+wire eu_op_ext_act;                // ...and the pipeline is not stalled (delay-slot guard)
 wire intr_asserted;
 wire eu_jump_boolean;
 reg  [12:0] eu_rom_address;
@@ -217,6 +223,27 @@ assign eu_opcode_jump_call  = eu_rom_data[24];
 assign eu_opcode_jump_src   = eu_rom_data[22:20];
 assign eu_opcode_jump_cond  = eu_rom_data[19:16];
 
+// Extended micro-op flag.  Microcode word bit 31 (above the 3-bit op-type
+// field) marks an "extended" micro-op without disturbing op-type decode.
+// The immediate field [15:0] then sub-selects which one:
+//   1 = RDMSR (0F 32)   2 = WRMSR (0F 30)
+assign eu_op_ext            = eu_rom_data[31];
+
+// An extended micro-op only takes effect when the pipeline is not stalled.
+// Otherwise the word sitting in a taken jump's delay slot (where
+// eu_stall_pipeline=1) would leak its strobe/writeback -- e.g. a handler
+// ending in a jump to the shared tail, whose sequential-next word is the
+// next handler's extended op, would run that op too. The normal register
+// writeback below is gated on eu_stall_pipeline==0 for the same reason;
+// the extended ops must match.
+assign eu_op_ext_act        = eu_op_ext & ~eu_stall_pipeline;
+
+// WRMSR (0F 30): when the extended micro-op carries sub-op 2, strobe the
+// feature byte (AX[7:0]) over to the BIU so it loads feature_reg -- a clean
+// register write, distinct from the 0xFFFF0 memory-write snoop path.
+assign EU_FEATURE_WR        = (eu_op_ext_act == 1'b1 && eu_opcode_immediate == 16'h0002) ? 1'b1 : 1'b0;
+assign EU_FEATURE_DATA      = eu_register_ax[7:0];
+
 
 
 assign  eu_operand0 = (eu_opcode_op0_sel==4'h0) ? eu_register_ax  :
@@ -271,6 +298,7 @@ assign eu_jump_boolean = ( (idiv_opcode=='h1) && (eu_rom_address == 'h0E76) && (
 assign system_signals[13]   = eu_add_carry8;
 assign system_signals[12]   = BIU_CLK_COUNTER_ZERO;
 assign system_signals[11]   = eu_add_overflow16;
+assign system_signals[10]   = BIU_FEATURE[2];    // "0F is extension prefix" feature bit
 assign system_signals[9]    = eu_add_overflow8;
 assign system_signals[8]    = eu_tr_latched;
 assign system_signals[7]    = ~PFQ_EMPTY;
@@ -653,6 +681,22 @@ else
           default :  ;
         endcase
     end
+
+    // Extended micro-ops (microcode word bit 31).  The immediate field
+    // sub-selects.  All use op-type 0 so the gated dst_sel writeback above
+    // does not also fire.
+    //   imm 1 = RDMSR (0F 32), index 0: read the feature_reg register into
+    //           AX[7:0], zero the rest of DX:AX.
+    //   imm 2 = WRMSR (0F 30), index 0: feature-register write, handled
+    //           combinationally via EU_FEATURE_WR (no GP-reg writeback).
+    if (eu_op_ext_act == 1'b1)
+      begin
+        if (eu_opcode_immediate == 16'h0001)
+          begin
+            eu_register_ax <= { 8'h00, BIU_FEATURE };
+            eu_register_dx <= 16'h0000;
+          end
+      end
 
     // Restore initial values of AX and DX upon entering overflow DIV0 microcode
     //

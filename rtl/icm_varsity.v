@@ -143,6 +143,9 @@ wire [15:0] t_biu_register_ds;
 wire [15:0] t_biu_register_rm;
 wire [15:0] t_biu_register_reg;
 wire [15:0] t_biu_return_data;
+wire [7:0]  t_biu_feature_reg;
+wire        t_eu_feature_reg_wr;      // WRMSR: EU -> BIU feature-register write strobe
+wire [7:0]  t_eu_feature_reg_data;    // WRMSR: EU -> BIU feature byte
 wire [7:0] t_sram_d_out;
 
 
@@ -282,6 +285,8 @@ biu_min                     BIU_CORE
     .AD_IN                  (t_biu_ad_in),
     .EU_BIU_COMMAND         (t_eu_biu_command),
     .EU_BIU_DATAOUT         (t_eu_biu_dataout),
+    .EU_FEATURE_WR          (t_eu_feature_reg_wr),
+    .EU_FEATURE_DATA        (t_eu_feature_reg_data),
     .EU_REGISTER_R3         (t_eu_register_r3),
     .EU_PREFIX_LOCK         (t_eu_prefix_lock),
     .BIU_DONE               (t_biu_done),
@@ -300,6 +305,7 @@ biu_min                     BIU_CORE
     .BIU_REGISTER_RM        (t_biu_register_rm),
     .BIU_REGISTER_REG       (t_biu_register_reg),
     .BIU_RETURN_DATA        (t_biu_return_data),
+    .BIU_FEATURE            (t_biu_feature_reg),
     .SRAM_A                 (SRAM_A),
     .SRAM_D_OE              (t_sram_d_oe),
     .SRAM_D_OUT             (t_sram_d_out),
@@ -321,6 +327,8 @@ eu_core               EU_CORE
     .TEST_N_INT             (1'b1),
     .EU_BIU_COMMAND         (t_eu_biu_command),
     .EU_BIU_DATAOUT         (t_eu_biu_dataout),
+    .EU_FEATURE_WR          (t_eu_feature_reg_wr),
+    .EU_FEATURE_DATA        (t_eu_feature_reg_data),
     .EU_REGISTER_R3         (t_eu_register_r3),
     .EU_PREFIX_LOCK         (t_eu_prefix_lock),
     .EU_FLAG_I              (t_eu_flag_i),
@@ -338,7 +346,8 @@ eu_core               EU_CORE
     .BIU_REGISTER_DS        (t_biu_register_ds),
     .BIU_REGISTER_RM        (t_biu_register_rm),
     .BIU_REGISTER_REG       (t_biu_register_reg),
-    .BIU_RETURN_DATA        (t_biu_return_data)
+    .BIU_RETURN_DATA        (t_biu_return_data),
+    .BIU_FEATURE            (t_biu_feature_reg)
   );
 
 
