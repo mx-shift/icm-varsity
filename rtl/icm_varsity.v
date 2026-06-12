@@ -164,6 +164,13 @@ wire        t_eu_flash_xfer_wr;       // WRMSR idx 3: EU -> SPI master, shift on
 wire [7:0]  t_eu_flash_tx;            // SPI byte to shift out (= AX[7:0])
 wire [7:0]  t_flash_rx;               // SPI master -> EU, last byte shifted in
 wire        t_flash_busy;             // SPI master -> EU, engine busy
+wire        t_probe_done, t_probe_ok; // slot_probe: finished / update slot has a sync word
+wire        t_probe_cs_wr, t_probe_cs, t_probe_xfer_wr;
+wire [7:0]  t_probe_tx;
+wire [415:0] t_probe_seen;            // slot_probe: bytes read per attempt (diagnostics)
+wire [48:0]  t_probe_diag;            // slot_probe: flash status / ID after a failed attempt 1
+wire [1:0]   t_probe_tries;
+wire [79:0]  t_boot_dbg;              // icap_reboot diagnostics
 wire [7:0] t_sram_d_out;
 
 
@@ -397,18 +404,70 @@ always @(posedge core_clk_int)
       end
   end
 
+// Slot identity: the recovery build is the default; the update build is
+// produced with `-define UPDATE_IMAGE` (XST), which flips this to 0 so the
+// boot manager only auto-jumps in the recovery image.
+`ifdef UPDATE_IMAGE
+  localparam IMG_IS_RECOVERY = 0;
+`else
+  localparam IMG_IS_RECOVERY = 1;
+`endif
+
 icap_reboot
-  #( .RECOVERY_ADDR (24'h000000),
+  #( .IS_RECOVERY   (IMG_IS_RECOVERY),
+     .RECOVERY_ADDR (24'h000000),
      .UPDATE_ADDR   (24'h400000),
      .SPI_OPCODE    (8'h03) )   // plain READ, as in Xilinx's MultiBoot examples (XTP038)
   ICAP_REBOOT
   (
-    .clk_in     (core_clk_int),
-    .reset      (t_reset_d4),
-    .reboot_req (t_reboot_req),
-    .slot       (t_reboot_slot),
-    .busy       ()
+    .clk_in        (core_clk_int),
+    .reset         (t_reset_d4),
+    .reboot_req    (t_reboot_req),
+    .slot          (t_reboot_slot),
+    .slot_ok       (t_probe_ok),
+    .slot_ok_valid (t_probe_done),
+    .busy          (),
+    .dbg           (t_boot_dbg)
   );
+
+//------------------------------------------------------------------------
+// Update-slot probe: right after reset, borrow the SPI engine to check the
+// update slot for a sync word before the boot manager will jump to it.
+//------------------------------------------------------------------------
+slot_probe
+  #( .ADDR (24'h400000), .NBYTE (8'd64) )
+  SLOT_PROBE
+  (
+    .clk        (core_clk_int),
+    .reset      (t_reset_d4),
+    .cs_set_wr  (t_probe_cs_wr),
+    .cs_val     (t_probe_cs),
+    .xfer_wr    (t_probe_xfer_wr),
+    .tx_data    (t_probe_tx),
+    .rx_data    (t_flash_rx),
+    .busy       (t_flash_busy),
+    .miso       (FLASH_MISO),
+    .done       (t_probe_done),
+    .ok         (t_probe_ok),
+    .seen       (t_probe_seen),
+    .diag       (t_probe_diag),
+    .tries      (t_probe_tries)
+  );
+
+// Boot diagnostics over JTAG USER1
+//   [79:0] icap_reboot dbg   [495:80] probe bytes (slot_probe.v `seen`)
+//   [544:496] probe diag   [545] probe done  [546] probe ok  [548:547] attempts
+jtag_dbg
+  #( .W (560) )
+  JTAG_DBG
+  (
+    .data ({ 11'h0, t_probe_tries, t_probe_ok, t_probe_done, t_probe_diag, t_probe_seen, t_boot_dbg })
+  );
+// the probe owns the SPI engine until it is done, then the EU (MSRs 2/3) does
+wire       t_spi_cs_wr   = t_probe_done ? t_eu_flash_cs_wr   : t_probe_cs_wr;
+wire       t_spi_cs      = t_probe_done ? t_eu_flash_cs      : t_probe_cs;
+wire       t_spi_xfer_wr = t_probe_done ? t_eu_flash_xfer_wr : t_probe_xfer_wr;
+wire [7:0] t_spi_tx      = t_probe_done ? t_eu_flash_tx      : t_probe_tx;
 
 
 //------------------------------------------------------------------------
@@ -422,10 +481,10 @@ spi_flash
   (
     .clk        (core_clk_int),
     .reset      (t_reset_d4),
-    .cs_set_wr  (t_eu_flash_cs_wr),
-    .cs_val     (t_eu_flash_cs),
-    .xfer_wr    (t_eu_flash_xfer_wr),
-    .tx_data    (t_eu_flash_tx),
+    .cs_set_wr  (t_spi_cs_wr),
+    .cs_val     (t_spi_cs),
+    .xfer_wr    (t_spi_xfer_wr),
+    .tx_data    (t_spi_tx),
     .rx_data    (t_flash_rx),
     .busy       (t_flash_busy),
     .spi_sck    (FLASH_CLK),

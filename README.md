@@ -22,11 +22,13 @@ Interim Computer Museum).
 ## Layout
 
 ```
-rtl/          Verilog: icm_varsity.v (top), eu.v (execution unit), biu_min.v (bus interface)
+rtl/          Verilog: icm_varsity.v (top), eu.v (execution unit), biu_min.v (bus interface),
+              icap_reboot.v (MultiBoot boot manager / ICAP warm-reboot)
 ipcore/       CORE Generator IP definitions: EU4Kx32.xco (microcode ROM), spartan6_pll.xco (clock)
 constraints/  icm_varsity.ucf (pin + timing constraints)
 microcode/    icm_varsity_microcode.txt (source) + ucode_assembler.py (assembler)
 scripts/      build.sh (driver) + build.tcl (ISE xtclsh project-create + flow)
+docs/         multiboot.md (field-update / recovery+update architecture)
 build/        created by the build; git-ignored
 ```
 
@@ -46,8 +48,11 @@ bash scripts/build.sh
 ```
 
 The driver sources the ISE environment, assembles the microcode (stock
-Python 2.6+ — the assembler is 2.6/3 compatible), recreates the project, and
-runs the flow through Generate Programming File. Output: `build/icm_varsity.bit`.
+Python 2.6+ — the assembler is 2.6/3 compatible), then builds **both** MultiBoot
+images (recovery + update) and merges them into `build/icm_varsity.mcs`
+(recovery @ `0x000000`, update @ `0x400000`); the per-image `build/{recovery,
+update}.bit` are also kept. `ICM_IMAGE=recovery|update bash scripts/build.sh`
+builds just one image. See `docs/multiboot.md` for the field-update design.
 
 Overrides: `ISE_SETTINGS=/path/to/settings64.sh` and `PYTHON=...` if your ISE
 install or interpreter differ from the defaults

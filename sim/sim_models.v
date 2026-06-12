@@ -38,6 +38,36 @@ module spi_flash_model (
   reg  [2:0]  tbit     = 3'd0;   // output-side bit position
   reg  [31:0] obytecnt = 32'd0;  // response bytes shifted out so far
   reg  [7:0]  cmd      = 8'h00;
+  reg  [7:0]  inbytes  = 8'd0;   // bytes received after the command
+  reg  [23:0] raddr    = 24'd0;  // READ (03) address
+
+  // READ (03) contents: erased (FF) everywhere, except that +slot_sync=1 puts
+  // the start of a bitstream (16 dummy FF, then AA 99 55 66, then data) at
+  // the update slot 0x400000, and +slot_sync_at=<hex> moves the sync word.
+  // +read_fail=<n>: the first n READ transactions return 00 (seen on the
+  // board: the probe's first read after configuration came back as zeros).
+  integer slot_sync = 0, sync_at = 16, read_fail = 0, n_reads = 0;
+  initial begin
+    if ($value$plusargs("slot_sync=%d", slot_sync)) ;
+    if ($value$plusargs("slot_sync_at=%h", sync_at)) ;
+    if ($value$plusargs("read_fail=%d", read_fail)) ;
+  end
+  function [7:0] mem_byte;
+    input [23:0] a;
+    integer off;
+    begin
+      off = a - 24'h400000;
+      if (slot_sync != 0 && a >= 24'h400000 && off >= sync_at && off < sync_at + 4)
+        case (off - sync_at)
+          0: mem_byte = 8'hAA;  1: mem_byte = 8'h99;
+          2: mem_byte = 8'h55;  default: mem_byte = 8'h66;
+        endcase
+      else if (slot_sync != 0 && a >= 24'h400000 && off >= sync_at + 4 && off < 4096)
+        mem_byte = off[7:0] ^ 8'h3C;                 // some non-FF "configuration data"
+      else
+        mem_byte = 8'hFF;
+    end
+  endfunction
 
   assign miso = cs_n ? 1'b1 : tx_shift[7];
 
@@ -54,6 +84,9 @@ module spi_flash_model (
         endcase
       end else if (c == 8'h05) begin
         resp_byte = 8'h00;             // status: WIP=0, WEL=0
+      end else if (c == 8'h03) begin
+        resp_byte = (done < 32'd3) ? 8'hFF :
+                    (n_reads <= read_fail) ? 8'h00 : mem_byte(raddr + done[23:0] - 24'd3);
       end else begin
         resp_byte = 8'hFF;
       end
@@ -66,11 +99,19 @@ module spi_flash_model (
       bitcnt   <= 3'd0;
       cmd      <= 8'h00;
       rx_shift <= 8'h00;
+      inbytes  <= 8'd0;
     end else begin
       rx_shift <= {rx_shift[6:0], mosi};
       if (bitcnt == 3'd7) begin
         bitcnt <= 3'd0;
-        if (cmd == 8'h00) cmd <= {rx_shift[6:0], mosi};  // first byte = command
+        if (cmd == 8'h00) begin                          // first byte = command
+          cmd <= {rx_shift[6:0], mosi};
+          if ({rx_shift[6:0], mosi} == 8'h03) n_reads <= n_reads + 1;
+        end
+        else begin
+          if (inbytes < 8'd3) raddr <= {raddr[15:0], rx_shift[6:0], mosi};
+          if (inbytes != 8'hFF) inbytes <= inbytes + 8'd1;
+        end
       end else
         bitcnt <= bitcnt + 1'b1;
     end

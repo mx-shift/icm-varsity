@@ -1,35 +1,90 @@
 # MultiBoot and field updates (Spartan-6, W25Q128JV)
 
-The 16 MB configuration flash holds two full bitstreams: an immutable
-**recovery** image and a field-updatable **update** image. Software
-warm-reboots between them through `ICAP_SPARTAN6` (`VARSITY REBOOT`, the
-boot-control MSR), a jump into an image that does not configure falls back
-to recovery, and the in-fabric SPI flash engine (`DOWNLOAD MICROCODE`) lets
-software rewrite the update slot.
+The 16 MB configuration flash holds two full bitstreams. The **update** image
+runs by default; the immutable **recovery** image is the fallback and carries
+the boot manager. The in-fabric SPI flash engine (`DOWNLOAD MICROCODE`) lets
+software rewrite the update slot, and `ICAP_SPARTAN6` warm-reboots between
+the two.
 
 ## Flash map (W25Q128JV, 16 MB, 24-bit addressable)
 
 | addr | image |
 |---|---|
-| `0x000000` | **recovery** — immutable factory image; the fallback |
+| `0x000000` | **recovery** — immutable factory image; the fallback, and the boot manager |
 | `0x400000` | **update** — the field-updatable slot |
 | `0x800000+` | unused |
 
 Both images read the flash as SPI x1 with the READ opcode (`0x03`) in
 GENERAL2/4, as in Xilinx's MultiBoot header (XTP038).
 
-## Warm reboot
+## Boot policy: update by default, recovery as the fallback
 
-`rtl/icap_reboot.v` clocks the IPROG sequence (below) into `ICAP_SPARTAN6` on
-a software request: `WRMSR` index 1 with `AX[0]` = 0 reboots into recovery,
-1 into update. The sequence writes the target address to GENERAL1/2 and the
-recovery address to GENERAL3/4 as the fallback.
+Plain bitstream `next_config_reboot` can't do this safely (a deliberate
+`REBOOT RECOVERY` would bounce straight back to update, and a *valid-but-buggy*
+update — loads fine, hangs — is never escaped). So **recovery carries a
+boot-manager FSM** (`rtl/icap_reboot.v`) in fabric and uses `GENERAL5` (the
+config scratchpad register: survives a soft IPROG reboot, cleared by POR) as a
+**boot-attempt counter that also proves each image's fabric actually ran**:
 
-**Every IPROG writes `MODE_REG` = `0x2100`** (NEW_MODE=1, SPI x1,
-BOOTMODE=001) before the IPROG command, as Xilinx's MultiBoot header does
-(XTP038; UG380 Table 5-38: NEW_MODE "required for MultiBoot and Fallback").
-Without it the jump itself works, but a jump into an image that does not
-configure never falls back: the device halts (DONE and INIT_B Low).
+```
+GENERAL5 == 0          update healthy (cleared by update's fabric on bring-up)
+GENERAL5 >= MAX_TRIES  stay in recovery (an attempt already made, or the
+                       REBOOT RECOVERY sentinel 0xFF)
+```
+
+`MAX_TRIES` = 1: one attempt per power-up; if the update didn't clear
+`GENERAL5`, the next recovery start stays. The slot identity (recovery vs
+update) is a build-time define (`UPDATE_IMAGE`), so the boot manager only
+auto-jumps in the recovery image.
+
+- **Recovery power-up**: wait for the **slot probe** (`rtl/slot_probe.v`:
+  right after reset it READs the first 64 bytes at `0x400000` through the SPI
+  engine and looks for the sync word `AA 99 55 66`, up to 3 attempts ~1 ms
+  apart), *then* read `GENERAL5` and `BOOTSTS`. Stay in recovery (run as the
+  accelerator) if the slot has no sync word, if `GENERAL5 >= MAX_TRIES`, or if
+  `BOOTSTS` reports a failed configuration. Else write `GENERAL5+1` and IPROG
+  to the update slot.
+- **Update power-up**: once the slot probe is done, write `GENERAL5 = 0`
+  (proves the update fabric started, not just that the bitstream loaded).
+- **`REBOOT UPDATE`** (`WRMSR` index 1, `AX[0]` = 1): write `GENERAL5 = 1` and
+  IPROG to `0x400000`.
+- **`REBOOT RECOVERY`** (`AX[0]` = 0): write the sentinel and IPROG to
+  `0x000000`; recovery reads `>= MAX_TRIES` and stays.
+- **A jump into an image that does not configure** (CRC error, erased slot)
+  falls back to recovery, which finds `GENERAL5` = 1 and stays.
+
+### What the board requires
+
+- **Every IPROG writes `MODE_REG` = `0x2100`** (NEW_MODE=1, SPI x1,
+  BOOTMODE=001) before the IPROG command, as Xilinx's MultiBoot header does
+  (XTP038; UG380 Table 5-38: NEW_MODE "required for MultiBoot and Fallback").
+  Without it the jump itself works, but a jump into an image that does not
+  configure never falls back: on the board a CRC error (one flipped bit) or an
+  erased target halted the device (DONE and INIT_B Low, `STAT` 0x8304/8305,
+  GENERAL2 reading `E8xx` -- the config logic retrying with the DataFlash
+  opcode) at every power-up.
+- **Bitgen must not write the GENERAL registers.** By default every bitstream
+  writes `GENERAL1-5 = 0` while loading, which wipes the counter on each IPROG.
+  Both images are built with `-g next_config_register_write:Disable`.
+- **No ICAP access while the slot probe runs**, in either image. An update
+  image that cleared `GENERAL5` at the same moment as its probe lost the write
+  (`GENERAL5` stayed 1).
+- **`BOOTSTS` does not record a failed MultiBoot attempt**: after a fallback
+  it still reads `0x0001` (as OHWR's Spartan-6 MultiBoot notes say). The
+  `GENERAL5` counter is what tells recovery an attempt failed; the `BOOTSTS`
+  check is a second line.
+- **After a fallback, every warm reboot goes to recovery until a power-cycle.**
+  UG380: a successful fallback keeps the strike count, and "a subsequent soft
+  reboot uses the address stored in GENERAL3,4 (the golden image)"; only
+  PROGRAM_B or a power-cycle clears it. On the board, after a fallback (IPROG
+  into erased flash), recovery's own jump to a good update image came straight
+  back to recovery; the same jump without a prior fallback reached update.
+- **ICAP register reads**: BUSY is High from the switch to read and goes Low
+  for exactly one cycle with the word on O, on the 3rd or 4th read cycle from
+  boot to boot. The word is taken on the first BUSY-Low cycle after BUSY was
+  seen High, with O and BUSY sampled on the falling edge (the fabric-divided
+  ICAP clock isn't timed against them). A read that never completes counts as
+  `FFFF` (stay).
 
 ## ICAP_SPARTAN6 specifics (UG380)
 
@@ -45,16 +100,37 @@ per-byte reversal; it's an involution, so the same function un-swaps read data.
 (`01`=read, `10`=write), `[10:5]` register address, `[4:0]` word count.
 
 General registers: GENERAL1=`0x13`, GENERAL2=`0x14`, GENERAL3=`0x15`,
-GENERAL4=`0x16`.
-- GENERAL1/2 = MultiBoot (target) address; GENERAL3/4 = fallback (recovery);
+GENERAL4=`0x16`, **GENERAL5=`0x17`**; BOOTSTS=`0x20` (read only).
+- GENERAL1/2 = MultiBoot (update) address; GENERAL3/4 = fallback (recovery);
   high byte of GENERAL2/4 = SPI read opcode, low byte = addr[23:16].
+- write GENERAL5 header = `0x32E1`; **read GENERAL5 header = `0x2AE1`**; read
+  BOOTSTS header = `0x2C01`.
 
-**IPROG sequence** (UG380 Table 7-1, plus the MODE_REG write), each word
-`icap_swap`'d:
+**IPROG sequence** (UG380 Table 7-1, plus the GENERAL5 and MODE_REG writes),
+each word `icap_swap`'d:
 `FFFF, AA99, 5566, 3261, <MB[15:0]>, 3281, <{op,MB[23:16]}>, 32A1, <RC[15:0]>,
-32C1, <{op,RC[23:16]}>, 3301, 2100, 30A1, 000E (IPROG), 2000`.
+32C1, <{op,RC[23:16]}>, 32E1, <GENERAL5>, 3301, 2100, 30A1, 000E (IPROG), 2000`.
 
-**IPROG command = `0x000E`** (CMD value `01110`).
+**Register read** (UG380 Configuration Register Read Procedure): `FFFF, FFFF,
+AA99, 5566, 2000, <read header>, 2000, 2000, 2000, 2000, <READ: WRITE=1,
+capture O[15:0]>, 30A1, 000D (DESYNC), 2000`.
+
+**IPROG command = `0x000E`** (CMD value `01110`). DESYNC = `0x000D`.
+
+## Build flow
+
+`scripts/build.sh` builds **both** images (recovery, and update with
+`-define UPDATE_IMAGE` ⇒ `IS_RECOVERY=0`) through the full ISE flow, then
+`promgen -spi` merges them (recovery @ `0x0`, update @ `0x400000`, 16 MB) into
+`build/icm_varsity.mcs`, for **iMPACT / JTAG**.
+
+Both images get `golden_config_addr:0x000000` and
+`next_config_register_write:Disable`, and RESET_ON_ERROR through the "Retry
+Configuration if CRC Error Occurs" project property (`-g Reset_on_err` in the
+options string is overridden by ISE's own default), so a configuration error
+falls back to recovery. The recovery↔update auto-jump is done in fabric, not
+`next_config_reboot`. `ICM_IMAGE=recovery|update bash scripts/build.sh` builds
+just one.
 
 ## DOWNLOAD MICROCODE — in-fabric SPI flash engine
 
@@ -82,5 +158,27 @@ page-program `02`, read `03`, status `05`, JEDEC ID `9F`).
 
 ## Verification
 
-- `sim/build_flash_test.sh` reads the JEDEC ID (`EF 40 18`) through the whole
-  WRMSR/RDMSR → `spi_flash` → behavioural-flash chain in Verilator.
+- **Sims** (Verilator):
+  - `sim/build_flash_test.sh` reads the JEDEC ID (`EF 40 18`) through the
+    whole WRMSR/RDMSR → `spi_flash` → behavioural-flash chain.
+  - `sim/build_icap_test.sh` runs `icap_reboot.v` against a behavioural ICAP
+    (`sim/icap_models.v`: packet parser, the board's BUSY/read timing as a
+    one-cycle BUSY-Low pulse at a `+rd_lat` latency, GENERAL5/BOOTSTS/MODE_REG)
+    over 21 scenarios (counter, sentinel, BOOTSTS failure, slot present/absent,
+    probe arriving late, REBOOT, update clear, read latencies 1-4, a read that
+    never completes), checking that neither image touches ICAP before the
+    probe result and that every IPROG writes `MODE_REG` = `0x2100`.
+  - `sim/build_probe_test.sh` checks `slot_probe.v` against the flash model
+    (sync word present, absent, at an offset, past the 64 bytes, and reads
+    that return zeros on the first one, two or three attempts).
+
+## Reading the board over JTAG
+
+The design's USER1 data register (`rtl/jtag_dbg.v`) holds the boot manager's
+state and decision, the ICAP values it read and the read cycle they came on,
+the probe's bytes per attempt, and the flash status / JEDEC ID after a failed
+first attempt.
+
+The USER1 register's TCK goes through a BUFG with a period constraint. On
+local routing (8 ns skew across a 1344-flop chain) the shift chain broke hold
+and dropped bits.

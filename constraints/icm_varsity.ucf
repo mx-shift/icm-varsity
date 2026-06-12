@@ -2,6 +2,9 @@
 #Created by Constraints Editor (xc6slx9-tqg144-2) - 2016/06/18
 NET "CORE_CLK" TNM_NET = "CORE_CLK";
 TIMESPEC TS_CORE_CLK = PERIOD "CORE_CLK" 20 ns HIGH 50 %;
+# JTAG diagnostics register (rtl/jtag_dbg.v); bench TCK is at most 10 MHz
+NET "JTAG_DBG/tck" TNM_NET = "JTAG_TCK";
+TIMESPEC TS_JTAG_TCK = PERIOD "JTAG_TCK" 100 ns HIGH 50 %;
 
 
 NET "CORE_CLK" IOSTANDARD = PCI33_3;

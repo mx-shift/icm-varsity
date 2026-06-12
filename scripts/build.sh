@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 #######################################################################
-# ICM Varsity  --  one-shot bitstream build
+# ICM Varsity  --  dual-image MultiBoot bitstream build
 #
-# Assembles the microcode, then drives ISE 14.7 (xtclsh) to recreate the
-# project and produce build/icm_varsity.bit. Run on the CentOS 6 build
-# VM (ISE only runs there); see README.
+# Assembles the microcode, then drives ISE 14.7 (xtclsh) to build BOTH the
+# recovery and update bitstreams and merge them into a single MultiBoot SPI
+# PROM image (build/icm_varsity.mcs): recovery at flash 0x000000, update at
+# 0x400000. Run on the CentOS 6 build VM (ISE only runs there); see README and
+# docs/multiboot.md.
 #
-#   bash scripts/build.sh
+#   bash scripts/build.sh                 # both images + the merged .mcs
+#   ICM_IMAGE=recovery bash scripts/build.sh   # just one image (quick check)
 #
 # Env overrides:
 #   ISE_SETTINGS  path to ISE settings64.sh (default below)
 #   PYTHON        python interpreter for the assembler (default: python)
+#   ICM_IMAGE     recovery | update — build only that one (skip the .mcs merge)
 #######################################################################
 set -eo pipefail
 
@@ -20,44 +24,42 @@ cd "$REPO"
 ISE_SETTINGS="${ISE_SETTINGS:-/opt/Xilinx/14.7/ISE_DS/settings64.sh}"
 PYTHON="${PYTHON:-python}"
 
-# --- 1. ISE environment (puts xtclsh/coregen/xst/map/par/bitgen on PATH) ---
+# --- 1. ISE environment (puts xtclsh/coregen/xst/map/par/bitgen/promgen on PATH) ---
 if [ ! -f "$ISE_SETTINGS" ]; then
     echo "ERROR: ISE settings not found at $ISE_SETTINGS" >&2
     echo "       set ISE_SETTINGS=/path/to/settings64.sh" >&2
     exit 1
 fi
-# settings64.sh references unset vars; source it before 'set -u' territory.
 # shellcheck disable=SC1090
 source "$ISE_SETTINGS" >/dev/null
-
 command -v xtclsh >/dev/null 2>&1 || { echo "ERROR: xtclsh not on PATH after sourcing ISE settings" >&2; exit 1; }
 
-# --- 2. Clean working tree ---
-BUILD="$REPO/build"
-rm -rf "$BUILD"
-mkdir -p "$BUILD/ipcore"
+OUT="$REPO/build"
+rm -rf "$OUT"
+mkdir -p "$OUT"
 
-# --- 3. Assemble microcode fresh, next to the EU4Kx32 .xco so CoreGen's
-#        relative coe_file= resolves. ---
+# --- 2. Shared prep: assemble microcode once, build-stamp the CPUID version.
+#        The .coe is copied into each image's build dir (CoreGen resolves it
+#        relative to the .xco). eu_cpuid_data.vh is the same for both images. ---
 echo "==> Assembling microcode ($("$PYTHON" --version 2>&1)) ..."
 "$PYTHON" microcode/ucode_assembler.py assemble \
-    microcode/icm_varsity_microcode.txt \
-    --coe "$BUILD/ipcore/icm_varsity_microcode.coe"
+    microcode/icm_varsity_microcode.txt --coe "$OUT/icm_varsity_microcode.coe"
 
-# --- 3a. Build-stamp the CPUID version leaves (rtl/eu_cpuid_data.vh, git-ignored,
-#         included by eu.v) from git describe. ---
-# (cwd is $REPO here; avoid `git -C`, unsupported by the VM's git 1.7.1)
+# (cwd is $REPO; avoid `git -C`, unsupported by the VM's git 1.7.1)
 GIT_VERSION=$(git describe --tags --dirty --always 2>/dev/null || echo unknown)
 "$PYTHON" scripts/gen_cpuid_data.py "$GIT_VERSION" rtl/eu_cpuid_data.vh
 echo "==> CPUID version stamp: $GIT_VERSION"
 
-# --- 4. Stage the IP definitions beside the generated .coe ---
-cp ipcore/EU4Kx32.xco ipcore/spartan6_pll.xco "$BUILD/ipcore/"
+# --- build one image: $1 = name (recovery|update), $2 = Verilog macros ---
+build_image() {
+    local name="$1" macros="$2"
+    local B="$REPO/build/$name"
+    echo "==> Building '$name' image (macros: '${macros:-none}') ..."
+    rm -rf "$B"; mkdir -p "$B/ipcore"
 
-# --- 4b. Regenerate the CORE Generator IP from the .xco files. Adding a .xco
-#         as a project source does NOT auto-run coregen in the batch flow, so
-#         do it explicitly. coregen needs a project (.cgp) for the target part. ---
-cat > "$BUILD/ipcore/coregen.cgp" <<'CGP'
+    cp "$OUT/icm_varsity_microcode.coe" "$B/ipcore/"
+    cp ipcore/EU4Kx32.xco ipcore/spartan6_pll.xco "$B/ipcore/"
+    cat > "$B/ipcore/coregen.cgp" <<'CGP'
 SET busformat = BusFormatAngleBracketNotRipped
 SET designentry = Verilog
 SET device = xc6slx9
@@ -68,23 +70,43 @@ SET speedgrade = -3
 SET verilogsim = true
 SET vhdlsim = false
 CGP
-echo "==> Regenerating CORE Generator IP ..."
-( cd "$BUILD/ipcore" \
-    && coregen -b EU4Kx32.xco      -p coregen.cgp \
-    && coregen -b spartan6_pll.xco -p coregen.cgp )
+    ( cd "$B/ipcore" \
+        && coregen -b EU4Kx32.xco      -p coregen.cgp \
+        && coregen -b spartan6_pll.xco -p coregen.cgp )
 
-# --- 5. Run the ISE flow from inside the build dir ---
-echo "==> Running ISE flow ..."
-( cd "$BUILD" && xtclsh "$REPO/scripts/build.tcl" )
+    ( cd "$B" && ICM_REPO="$REPO" ICM_VERILOG_MACROS="$macros" xtclsh "$REPO/scripts/build.tcl" )
 
-# --- 6. Collect the bitstream ---
-BIT="$BUILD/icm_varsity.bit"
-if [ -f "$BIT" ]; then
-    echo "==> SUCCESS"
-    ls -l "$BIT"
-    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$BIT"; fi
-else
-    echo "ERROR: bitstream not produced ($BIT)" >&2
-    echo "       see $BUILD/icm_varsity.{syr,bld,par,bgn} for flow logs" >&2
-    exit 1
+    local bit="$B/icm_varsity.bit"
+    [ -f "$bit" ] || { echo "ERROR: '$name' bitstream not produced ($bit)" >&2
+                       echo "       see $B/icm_varsity.{syr,bld,par,bgn}" >&2; exit 1; }
+    cp "$bit" "$OUT/$name.bit"
+    echo "==> '$name' OK: $OUT/$name.bit"
+}
+
+# --- 3. Build the requested image(s) ---
+if [ -n "${ICM_IMAGE:-}" ]; then
+    case "$ICM_IMAGE" in
+        recovery) build_image recovery "" ;;
+        update)   build_image update   "UPDATE_IMAGE" ;;
+        *) echo "ERROR: ICM_IMAGE must be 'recovery' or 'update'" >&2; exit 2 ;;
+    esac
+    echo "==> SUCCESS (single image: $ICM_IMAGE)"
+    exit 0
 fi
+
+build_image recovery ""
+build_image update   "UPDATE_IMAGE"
+
+# --- 4. Merge into a MultiBoot SPI PROM image (W25Q128JV = 16 MB = 16384 KB).
+#        recovery @ 0x000000, update @ 0x400000. -spi disables the parallel-PROM
+#        bit swap (SPI flashes are programmed as-is). ---
+echo "==> Merging MultiBoot SPI PROM image ..."
+MCS="$OUT/icm_varsity.mcs"
+promgen -w -spi -p mcs -s 16384 -o "$MCS" \
+        -u 0      "$OUT/recovery.bit" \
+        -u 400000 "$OUT/update.bit"
+
+[ -f "$MCS" ] || { echo "ERROR: .mcs not produced ($MCS)" >&2; exit 1; }
+echo "==> SUCCESS"
+ls -l "$OUT/recovery.bit" "$OUT/update.bit" "$MCS"
+if command -v sha256sum >/dev/null 2>&1; then sha256sum "$MCS"; fi
