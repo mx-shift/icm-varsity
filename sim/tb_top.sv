@@ -133,9 +133,16 @@ module tb_top (
   // back the SRAM stub with the full latched 20-bit address from the bus. For
   // word reads, the second byte uses (latched_addr + 1) since the BIU
   // increments addr_out_temp without re-driving ALE for that path.
+  //
+  // Fast-SRAM (posted) accesses do NOT re-drive ALE, so latched_addr is stale
+  // and neither match fires — recover bit[19] from the BIU's 20-bit physical
+  // address register (SRAM_A = addr_out_temp[18:0]) instead of forcing it to 0,
+  // which would alias 0x80000..0x9FFFF down onto 0x00000..0x1FFFF (e.g. high
+  // conventional RAM onto PCjr video memory at 0x1C000).
   wire [19:0] sram_full_addr =
        (sram_a == latched_addr[18:0])      ? latched_addr :
-       (sram_a == latched_addr[18:0] + 1) ? (latched_addr + 1) : {1'b0, sram_a};
+       (sram_a == latched_addr[18:0] + 1) ? (latched_addr + 1) :
+       { dut.BIU_CORE.addr_out_temp[19], sram_a };
   assign sram_d_in = ram[sram_full_addr];
   always @(posedge core_clk) begin
     if (sram_we_n == 1'b0 && sram_ce_n == 1'b0)
