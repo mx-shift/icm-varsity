@@ -32,6 +32,7 @@ project set "Verilog Include Directories" "../rtl" -process "Synthesize - XST"
 xfile add "../rtl/icm_varsity.v"
 xfile add "../rtl/eu.v"
 xfile add "../rtl/biu_min.v"
+xfile add "../rtl/icap_reboot.v"
 xfile add "../constraints/icm_varsity.ucf"
 
 # CORE Generator IP. Added as project sources so ISE regenerates the

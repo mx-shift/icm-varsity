@@ -73,6 +73,8 @@ module eu_core
     output              EU_FLAG_I,
     output              EU_FEATURE_WR,          // WRMSR: strobe to load feature_reg
     output [7:0]        EU_FEATURE_DATA,        // WRMSR: feature byte (= AX[7:0])
+    output              EU_BOOT_REBOOT,         // WRMSR index 1: warm-reboot strobe
+    output              EU_BOOT_SLOT,           // reboot target: 0=recovery, 1=update (= AX[0])
 
 
     input               BIU_DONE,               // BIU to EU Signals
@@ -253,6 +255,12 @@ assign eu_op_ext_act        = eu_op_ext & ~eu_stall_pipeline;
 // register write, distinct from the 0xFFFF0 memory-write snoop path.
 assign EU_FEATURE_WR        = (eu_op_ext_act == 1'b1 && eu_opcode_immediate == 16'h0002) ? 1'b1 : 1'b0;
 assign EU_FEATURE_DATA      = eu_register_ax[7:0];
+
+// WRMSR index 1 (boot control): sub-op 3 pulses a warm-reboot request, with
+// AX[0] selecting the slot (0 = recovery, 1 = update). The reconfiguration
+// machinery lives at the top level (icap_reboot). No register writeback.
+assign EU_BOOT_REBOOT       = (eu_op_ext_act == 1'b1 && eu_opcode_immediate == 16'h0003) ? 1'b1 : 1'b0;
+assign EU_BOOT_SLOT         = eu_register_ax[0];
 
 
 
@@ -726,6 +734,8 @@ else
     //           AX[7:0], zero the rest of DX:AX.
     //   imm 2 = WRMSR (0F 30), index 0: feature-register write, handled
     //           combinationally via EU_FEATURE_WR (no GP-reg writeback).
+    //   imm 3 = WRMSR (0F 30), index 1: warm-reboot, handled combinationally
+    //           via EU_BOOT_REBOOT (no GP-reg writeback).
     if (eu_op_ext_act == 1'b1)
       begin
         if (eu_opcode_immediate == 16'h0000)

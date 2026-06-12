@@ -41,6 +41,7 @@ VARSITY FAST SRAM       fast SRAM only
 VARSITY EXT ON|OFF      leave the 0F extension prefix (bit 2) on or off for other programs
 VARSITY VER | ID        print model name + gateware version (via CPUID)
 VARSITY MSR N [V]       read MSR N (RDMSR), or write V to it (WRMSR); N, V hex
+VARSITY REBOOT RECOVERY|UPDATE  warm-reboot into the recovery/update image
 VARSITY SET NN          write raw feature byte NN (hex; via the 0xFFFF0 snoop; NN >= 80: OR mode)
 VARSITY ? | HELP        help
 ```
@@ -54,6 +55,11 @@ checks the CPUID vendor, does its work, and writes back exactly what it found.
 So the prefix and the fast bits end as they were, except where the command is
 meant to change them (`FAST`, `EXT`, `MSR` writes). On a machine without the
 accelerator, each command stops with "accelerator not detected".
+
+`REBOOT` writes the boot-control MSR (index 1), which triggers a Spartan-6
+warm reconfiguration (the PCjr resets like a power cycle) into the recovery
+(`0x000000`) or update (`0x400000`) flash slot — see `docs/multiboot.md`. It
+does not return on the accelerator.
 
 Put `VARSITY FAST ON` in `AUTOEXEC.BAT`, or run it by hand.
 

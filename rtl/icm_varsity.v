@@ -146,6 +146,10 @@ wire [15:0] t_biu_return_data;
 wire [7:0]  t_biu_feature_reg;
 wire        t_eu_feature_reg_wr;      // WRMSR: EU -> BIU feature-register write strobe
 wire [7:0]  t_eu_feature_reg_data;    // WRMSR: EU -> BIU feature byte
+wire        t_eu_boot_reboot;         // WRMSR idx 1: EU warm-reboot strobe (core domain)
+wire        t_eu_boot_slot;           // reboot target: 0=recovery, 1=update
+reg         t_reboot_req  = 1'b0;     // sticky reboot request (held until reconfig)
+reg         t_reboot_slot = 1'b0;
 wire [7:0] t_sram_d_out;
 
 
@@ -329,6 +333,8 @@ eu_core               EU_CORE
     .EU_BIU_DATAOUT         (t_eu_biu_dataout),
     .EU_FEATURE_WR          (t_eu_feature_reg_wr),
     .EU_FEATURE_DATA        (t_eu_feature_reg_data),
+    .EU_BOOT_REBOOT         (t_eu_boot_reboot),
+    .EU_BOOT_SLOT           (t_eu_boot_slot),
     .EU_REGISTER_R3         (t_eu_register_r3),
     .EU_PREFIX_LOCK         (t_eu_prefix_lock),
     .EU_FLAG_I              (t_eu_flag_i),
@@ -348,6 +354,40 @@ eu_core               EU_CORE
     .BIU_REGISTER_REG       (t_biu_register_reg),
     .BIU_RETURN_DATA        (t_biu_return_data),
     .BIU_FEATURE            (t_biu_feature_reg)
+  );
+
+//------------------------------------------------------------------------
+// MultiBoot warm-reboot via ICAP  (boot-control MSR: WRMSR index 1)
+//------------------------------------------------------------------------
+// Latch the EU's one-cycle reboot strobe into a sticky request, held until
+// the device reconfigures (or reset). icap_reboot then clocks the IPROG
+// sequence into ICAP_SPARTAN6 on CLK (the 8088 bus clock, < 20 MHz).
+//   slot 0 -> recovery image @ 0x000000   slot 1 -> update image @ 0x400000
+always @(posedge core_clk_int)
+  begin
+    if (t_reset_d4==1'b1)
+      begin
+        t_reboot_req  <= 1'b0;
+        t_reboot_slot <= 1'b0;
+      end
+    else if (t_eu_boot_reboot==1'b1)
+      begin
+        t_reboot_req  <= 1'b1;
+        t_reboot_slot <= t_eu_boot_slot;
+      end
+  end
+
+icap_reboot
+  #( .RECOVERY_ADDR (24'h000000),
+     .UPDATE_ADDR   (24'h400000),
+     .SPI_OPCODE    (8'h03) )   // plain READ, as in Xilinx's MultiBoot examples (XTP038)
+  ICAP_REBOOT
+  (
+    .clk_in     (core_clk_int),
+    .reset      (t_reset_d4),
+    .reboot_req (t_reboot_req),
+    .slot       (t_reboot_slot),
+    .busy       ()
   );
 
 

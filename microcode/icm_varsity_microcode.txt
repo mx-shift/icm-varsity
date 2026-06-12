@@ -20360,8 +20360,23 @@ p 00 00000 00001 0FA2
 p 01 00000 00001 1002
 p 01 00000 00001 0FA8
 #
-# Unassigned index: ignore the write, redispatch via the shared tail
+# r0 = 0x0001 (compare CX == 1)
 p 00 00000 00001 0FA3
+p 01 00000 00001 59FF
+p 01 00000 00001 0001
+#
+# Dummy = CX XOR r0  (zero if CX == 1)
+p 00 00000 00001 0FA4
+p 01 00000 00001 6E29
+p 01 00000 00001 0000
+#
+# If zero (index 1) jump to the boot-control write (0x0FAA)
+p 00 00000 00001 0FA5
+p 01 00000 00001 1002
+p 01 00000 00001 0FAA
+#
+# Unassigned index: ignore the write, redispatch via the shared tail
+p 00 00000 00001 0FA6
 p 01 00000 00001 1000
 p 01 00000 00001 0F93
 #
@@ -20372,6 +20387,17 @@ p 01 00000 00001 8000
 p 01 00000 00001 0002
 #
 p 00 00000 00001 0FA9
+p 01 00000 00001 1000
+p 01 00000 00001 0F93
+#
+# Boot control (warm reboot): extended micro-op sub-op 3 (0x80000003) --
+# pulses EU_BOOT_REBOOT with AX[0] = slot (0 recovery / 1 update). The device
+# reconfigures, so control does not really return.
+p 00 00000 00001 0FAA
+p 01 00000 00001 8000
+p 01 00000 00001 0003
+#
+p 00 00000 00001 0FAB
 p 01 00000 00001 1000
 p 01 00000 00001 0F93
 #

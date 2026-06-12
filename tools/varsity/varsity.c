@@ -35,6 +35,7 @@
  *   VARSITY EXT ON|OFF      leave the extension prefix on / off for other programs
  *   VARSITY VER | ID        model name + gateware version (via CPUID)
  *   VARSITY MSR N [V]       read MSR N (RDMSR), or write V to it (WRMSR)
+ *   VARSITY REBOOT REC|UPD  warm-reboot into the recovery/update image
  *   VARSITY SET NN          write raw feature byte NN (hex, 0xFFFF0 snoop)
  *   VARSITY ? | HELP        show help
  *
@@ -68,6 +69,7 @@ static void usage(void)
     printf("  VARSITY EXT ON|OFF  leave the 0F extension prefix on/off for other programs\n");
     printf("  VARSITY VER         show model name + gateware version (via CPUID)\n");
     printf("  VARSITY MSR N [V]   read MSR N (RDMSR), or write V to it (WRMSR); hex\n");
+    printf("  VARSITY REBOOT RECOVERY|UPDATE  warm-reboot into the recovery/update image\n");
     printf("  VARSITY SET NN      write raw feature byte NN (hex, via 0xFFFF0 snoop)\n");
     printf("  VARSITY ?           this help\n\n");
     printf("Commands leave fast mode and the prefix as they found them, except\n");
@@ -399,6 +401,36 @@ static int cmd_msr(int argc, char *argv[])
     return 0;
 }
 
+/* REBOOT RECOVERY|UPDATE: warm-reboot the accelerator into the recovery or
+   update image via the boot-control MSR (index 1). The FPGA reconfigures (the
+   PCjr resets like a power cycle), so this does not return on the accelerator. */
+static int cmd_reboot(int argc, char *argv[])
+{
+    char a[12];
+    unsigned slot;
+
+    if (argc < 3) {
+        printf("VARSITY: REBOOT needs RECOVERY or UPDATE\n");
+        return 1;
+    }
+    upcase(a, argv[2], sizeof(a));
+    if      (!strcmp(a, "RECOVERY") || !strcmp(a, "REC"))  slot = 0;
+    else if (!strcmp(a, "UPDATE")   || !strcmp(a, "UPD"))  slot = 1;
+    else {
+        printf("VARSITY: REBOOT: unknown target '%s' (RECOVERY|UPDATE)\n", argv[2]);
+        return 1;
+    }
+
+    if (!ext_begin("REBOOT")) return 1;
+    printf("Rebooting into the %s image...\n", slot ? "update" : "recovery");
+    fflush(stdout);              /* flush before the device reconfigures */
+    wrmsr(1, slot);              /* boot-control MSR: triggers IPROG, no return */
+
+    ext_end();
+    printf("VARSITY: reboot did not take effect.\n");
+    return 1;
+}
+
 static int cmd_set(int argc, char *argv[])
 {
     unsigned char val;
@@ -434,6 +466,7 @@ int main(int argc, char *argv[])
     if (!strcmp(cmd, "EXT"))  return cmd_ext(argc, argv);
     if (!strcmp(cmd, "VER") || !strcmp(cmd, "ID")) return cmd_ver();
     if (!strcmp(cmd, "MSR"))  return cmd_msr(argc, argv);
+    if (!strcmp(cmd, "REBOOT")) return cmd_reboot(argc, argv);
     if (!strcmp(cmd, "SET"))  return cmd_set(argc, argv);
 
     printf("VARSITY: unknown command '%s' (try VARSITY ?)\n", argv[1]);
