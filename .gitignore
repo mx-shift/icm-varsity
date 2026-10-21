@@ -97,3 +97,6 @@ sim/microcode.mem
 
 # Build-stamped CPUID version (generated)
 rtl/eu_cpuid_data.vh
+
+# Python bytecode
+__pycache__/
