@@ -119,7 +119,11 @@ reg  t_biu_ad_oe_d2;
 reg  t_biu_lock_n_d;
 reg  prescaler_d;
 reg  led_go_left;
-reg  fpga_config_done;
+// Explicit power-up value: without one, XST treats this set-only flag as a
+// constant 1 and trims the power-on reset away (the core then started while
+// the configuration logic was still clocking CCLK, and the slot probe's first
+// flash command picked up its extra edges).
+reg  fpga_config_done = 1'b0;
 wire core_clk_int;
 wire t_eu_prefix_lock;
 wire t_eu_flag_i;
@@ -132,7 +136,7 @@ wire t_biu_nmi_caught;
 wire t_biu_nmi_debounce;
 wire t_sram_d_oe;
 wire t_biu_intr;
-reg  [26:0] prescaler;
+reg  [26:0] prescaler = 27'd0;
 reg  [7:0]  led_int;
 reg  [19:0] trigger_address;
 reg  [19:0] t_biu_ad_out_d;

@@ -69,6 +69,14 @@ auto-jumps in the recovery image.
 - **No ICAP access while the slot probe runs**, in either image. An update
   image that cleared `GENERAL5` at the same moment as its probe lost the write
   (`GENERAL5` stayed 1).
+- **The power-on reset must exist in the netlist.** `fpga_config_done` holds
+  the core in reset until `prescaler[26]` (~0.6 s). It is only ever set, so
+  without an explicit `= 1'b0` XST makes it a constant 1 and trims the reset
+  away. The core, and the slot probe with it, then start the moment
+  configuration ends, while the configuration logic is still clocking CCLK
+  through the last start-up cycles: two CCLK pulses arrive on the SCK pin after
+  CS# falls, the flash decodes `00` instead of `03`, and the first read comes
+  back all zeros.
 - **`BOOTSTS` does not record a failed MultiBoot attempt**: after a fallback
   it still reads `0x0001` (as OHWR's Spartan-6 MultiBoot notes say). The
   `GENERAL5` counter is what tells recovery an attempt failed; the `BOOTSTS`
