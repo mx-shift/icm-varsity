@@ -257,7 +257,11 @@ begin : REGISTER_IOS
     if ( (t_reset_d3==1'b1 && t_reset_d2==1'b1) || (fpga_config_done==1'b0) )
       begin
         t_reset_d4 <= 1'b1;
+`ifdef UPDATE_IMAGE
+        led_int <= 8'b10000001;
+`else
         led_int <= 8'b10000000;
+`endif
       end
     else
       begin
@@ -271,10 +275,21 @@ begin : REGISTER_IOS
     if (prescaler[26]==1'b1) fpga_config_done <= 1'b1;
 
 
-    // Blink the sweeping LEDs
+    // Blink the sweeping LEDs -- the pattern tells the images apart at a glance:
+    //   recovery: one light sweeping end to end
+    //   update:   two mirrored lights, ends to middle and back
     if (prescaler_d==1'b0 && prescaler[21]==1'b1)
       begin
+`ifdef UPDATE_IMAGE
+        // led_go_left here: 0 = moving to the middle, 1 = moving to the ends
+        if (led_go_left==1'b0)
+          led_int[7:0] <= { led_int[4], led_int[7:5], led_int[2:0], led_int[3] };   // to the middle
+        else
+          led_int[7:0] <= { led_int[6:4], led_int[7], led_int[0], led_int[3:1] };   // to the ends
 
+        if (led_int[5]==1'b1)  led_go_left <= 1'b1;   // next step reaches the middle: turn
+        if (led_int[6]==1'b1)  led_go_left <= 1'b0;   // next step reaches the ends: turn
+`else
         if (led_go_left==1'b0)
           led_int[7:0] <= {led_int[0] , led_int[7:1] };
         else
@@ -282,7 +297,7 @@ begin : REGISTER_IOS
 
         if (led_int[6]==1'b1)  led_go_left <= 1'b0;
         if (led_int[1]==1'b1)  led_go_left <= 1'b1;
-
+`endif
       end
 
 

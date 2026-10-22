@@ -168,6 +168,8 @@ page-program `02`, read `03`, status `05`, JEDEC ID `9F`).
 
 - **CPUID leaf 1 CX** = `"UP"` (0x5055) in the update image, `"RE"` (0x4552)
   in recovery.
+- **LEDs**: recovery sweeps one light end to end; update moves a mirrored pair
+  from the ends to the middle and back.
 
 ## Verification
 
