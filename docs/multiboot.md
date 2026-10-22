@@ -151,6 +151,9 @@ byte. Instead the `.mcs` is converted with
 handles the extended-address records). Flash with e.g.
 `flashrom -p <programmer> -c W25Q128.V -w build/icm_varsity.bin`.
 
+`tools/varsity/vupack.py` packages the update image's `.bit` as a `.VUP` for
+`VARSITY UPDATE` (see `tools/varsity/README.md`).
+
 ## DOWNLOAD MICROCODE — in-fabric SPI flash engine
 
 `rtl/spi_flash.v` is a byte-level SPI master (mode 0, MSB first, SCK = core/32
