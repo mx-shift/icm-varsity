@@ -2,16 +2,16 @@
 
 The 16 MB configuration flash holds two full bitstreams. The **update** image
 runs by default; the immutable **recovery** image is the fallback and carries
-the boot manager. The in-fabric SPI flash engine (`DOWNLOAD MICROCODE`) lets
-software rewrite the update slot, and `ICAP_SPARTAN6` warm-reboots between
-the two.
+the boot manager. `VARSITY UPDATE` rewrites the update slot from DOS through
+the in-fabric SPI flash engine (`DOWNLOAD MICROCODE`), and `ICAP_SPARTAN6`
+warm-reboots between the two.
 
 ## Flash map (W25Q128JV, 16 MB, 24-bit addressable)
 
 | addr | image |
 |---|---|
 | `0x000000` | **recovery** — immutable factory image; the fallback, and the boot manager |
-| `0x400000` | **update** — the field-updatable slot |
+| `0x400000` | **update** — the field-updatable slot, written by `VARSITY UPDATE` |
 | `0x800000+` | unused |
 
 Both images read the flash as SPI x1 with the READ opcode (`0x03`) in
@@ -87,6 +87,8 @@ auto-jumps in the recovery image.
   PROGRAM_B or a power-cycle clears it. On the board, after a fallback (IPROG
   into erased flash), recovery's own jump to a good update image came straight
   back to recovery; the same jump without a prior fallback reached update.
+  So from recovery, `VARSITY UPDATE` asks for a power-cycle instead of
+  rebooting, and `VARSITY REBOOT UPDATE` says so and waits for a key.
 - **ICAP register reads**: BUSY is High from the switch to read and goes Low
   for exactly one cycle with the word on O, on the 3rd or 4th read cycle from
   boot to boot. The word is taken on the first BUSY-Low cycle after BUSY was
@@ -176,12 +178,25 @@ The engine bit-bangs all four directly — no `STARTUP_SPARTAN6` (which has no
 | `RDMSR` | 3 | 6 | `AX[15]` = SPI busy, `AX[7:0]` = last byte shifted in |
 
 Software builds any flash command from these (WREN `06`, sector-erase `20`,
-page-program `02`, read `03`, status `05`, JEDEC ID `9F`).
+page-program `02`, read `03`, status `05`, JEDEC ID `9F`). `VARSITY FLASH
+ID|STATUS|CORRUPT` drives it; `CORRUPT` sector-erases `0x400000` to wipe the
+update image's sync word, so on the next power-up the slot probe sees no sync
+word and recovery stays.
+
+## Field update (VARSITY UPDATE)
+
+`VARSITY UPDATE` writes a `.VUP` into the update slot from DOS: the file is
+decompressed and CRC-checked before anything is erased, then the slot is
+erased, programmed, and each page read back as it is written; recovery is
+never touched. The first page (the sync word) is committed **last**, so an
+update cut short leaves a slot the probe rejects. On the PCjr with JRCONFIG
+and fast mode: read file 7.6 s, decompress+check 29.5 s, erase 2.4 s,
+write+verify 11.0 s.
 
 ## Telling the images apart
 
 - **CPUID leaf 1 CX** = `"UP"` (0x5055) in the update image, `"RE"` (0x4552)
-  in recovery.
+  in recovery; `VARSITY VER` prints `Image: update|recovery`.
 - **LEDs**: recovery sweeps one light end to end; update moves a mirrored pair
   from the ends to the middle and back.
 
@@ -200,12 +215,19 @@ page-program `02`, read `03`, status `05`, JEDEC ID `9F`).
   - `sim/build_probe_test.sh` checks `slot_probe.v` against the flash model
     (sync word present, absent, at an offset, past the 64 bytes, and reads
     that return zeros on the first one, two or three attempts).
+  - `sim/build_spiloop_test.sh` runs VARSITY's flash page loops on the core
+    against the flash model.
+  - `tools/varsity/test_vupd.c` runs the update writer on the host against a
+    W25Q128 model, including power cuts mid-write.
 - **On the board** (bench jig, `tools/bootjtag`):
   with a good slot, JPROGRAM and IPROG with `GENERAL5` = 0 jump to update,
   which clears `GENERAL5`; `GENERAL5` = 1, 2 or `0xFF` stays in recovery; an
   erased slot stays (no sync word); a slot with one flipped bit makes recovery
   jump, the configuration fail and fall back, and recovery stay (`GENERAL5` =
   1). Readback (`bootjtag.py imgid`) confirmed the running image.
+- **On the PCjr**: `VARSITY UPDATE` from the boot floppy wrote the update slot
+  (read back on the jig afterwards: byte-for-byte the build's update image),
+  and the board boots it.
 
 ## Reading the board over JTAG
 

@@ -39,6 +39,7 @@ mkdir -p "$HOME/.cache"
 WORK="$(mktemp -d "$HOME/.cache/varsity-build.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 cp "$HERE/$SRC" "$WORK/$SRC"
+cp "$HERE"/*.h "$WORK/"
 cat > "$WORK/build.conf" <<CONF
 [sdl]
 output=surface
@@ -62,6 +63,7 @@ if [ -f "$WORK/$EXE" ]; then
     cp "$WORK/$EXE" "$HERE/$EXE"
     echo "==> OK: $HERE/$EXE"
     ls -l "$HERE/$EXE"
+    grep -i "warning" "$WORK/tcc.log" 2>/dev/null | tr -d '\r' || true
 else
     echo "ERROR: $EXE not produced. Compile log:" >&2
     cat "$WORK/tcc.log" 2>/dev/null >&2

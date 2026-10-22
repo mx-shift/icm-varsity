@@ -36,6 +36,8 @@
  *   VARSITY VER | ID        model name + gateware version (via CPUID)
  *   VARSITY MSR N [V]       read MSR N (RDMSR), or write V to it (WRMSR)
  *   VARSITY REBOOT REC|UPD  warm-reboot into the recovery/update image
+ *   VARSITY FLASH ID|STATUS|CORRUPT  SPI config-flash (DOWNLOAD MICROCODE)
+ *   VARSITY UPDATE [file] [/Y]  write a new update image from a .VUP file
  *   VARSITY SET NN          write raw feature byte NN (hex, 0xFFFF0 snoop)
  *   VARSITY ? | HELP        show help
  *
@@ -47,8 +49,12 @@
 
 #include <stdio.h>
 #include <dos.h>
+#include <conio.h>
+#include <alloc.h>
+#include <mem.h>
 #include <string.h>
 #include <ctype.h>
+#include <stdarg.h>
 
 #define FEATURE_SEG    0xF000u
 #define FEATURE_OFF    0xFFF0u        /* F000:FFF0 = physical 0xFFFF0 */
@@ -59,22 +65,75 @@
 #define FEAT_FASTBOTH   (FEAT_FASTCLK | FEAT_FASTSRAM)
 #define FEAT_SETBITS    0x80          /* 0xFFFF0 write mode: OR bits 6:0 in */
 
+/* ---- output, word-wrapped to the screen width --------------------------
+   The PCjr starts in 40-column text mode, so every message goes through say():
+   printf-style, wrapped at word boundaries one column short of the BIOS's
+   current width (0040:004A), so a full line doesn't leave the cursor on a
+   blank one. Continuation lines keep the indent (leading spaces) of the line
+   they continue. */
+static int out_col, out_indent, out_lead = 1, out_pend;
+
+static int out_width(void)
+{
+    unsigned w = *(unsigned far *) MK_FP(0x0040, 0x004A);   /* BIOS: text columns */
+    return (w >= 20 && w <= 132) ? (int) w - 1 : 79;
+}
+
+static void say(const char *fmt, ...)
+{
+    static char buf[512];
+    va_list ap;
+    char *s, *e;
+    int n, k, w = out_width();
+
+    va_start(ap, fmt);
+    vsprintf(buf, fmt, ap);
+    va_end(ap);
+    for (s = buf; *s; ) {
+        if (*s == '\n' || *s == '\r') {         /* end of line / progress redraw */
+            putchar(*s++);
+            out_col = 0; out_indent = 0; out_lead = 1; out_pend = 0;
+        }
+        else if (*s == ' ') {
+            if (out_lead) { putchar(' '); out_col++; out_indent++; }
+            else out_pend++;                      /* emitted only before a word */
+            s++;
+        }
+        else {
+            for (e = s; *e && *e != ' ' && *e != '\n' && *e != '\r'; e++) ;
+            n = (int)(e - s);
+            if (!out_lead && out_col + out_pend + n > w && out_col > out_indent) {
+                putchar('\n');
+                for (k = 0; k < out_indent; k++) putchar(' ');
+                out_col = out_indent;
+            }
+            else
+                for (; out_pend > 0; out_pend--, out_col++) putchar(' ');
+            out_pend = 0;
+            for (; s < e; s++) { putchar(*s); out_col++; }
+            out_lead = 0;
+        }
+    }
+}
+
 static void usage(void)
 {
-    printf("VARSITY - ICM Varsity control\n\n");
-    printf("  VARSITY FAST [ON]   enable fast mode (fast clock + fast SRAM)\n");
-    printf("  VARSITY FAST OFF    return to compatible (8088-timed) mode\n");
-    printf("  VARSITY FAST CLK    fast clock only\n");
-    printf("  VARSITY FAST SRAM   fast SRAM only\n");
-    printf("  VARSITY EXT ON|OFF  leave the 0F extension prefix on/off for other programs\n");
-    printf("  VARSITY VER         show model name + gateware version (via CPUID)\n");
-    printf("  VARSITY MSR N [V]   read MSR N (RDMSR), or write V to it (WRMSR); hex\n");
-    printf("  VARSITY REBOOT RECOVERY|UPDATE  warm-reboot into the recovery/update image\n");
-    printf("  VARSITY SET NN      write raw feature byte NN (hex, via 0xFFFF0 snoop)\n");
-    printf("  VARSITY ?           this help\n\n");
-    printf("Commands leave fast mode and the prefix as they found them, except\n");
-    printf("FAST, EXT, MSR writes and SET. Without the accelerator they stop with\n");
-    printf("a message.\n");
+    say("VARSITY - ICM Varsity\n\n");
+    say(" FAST [ON|OFF|CLK|SRAM]  fast mode\n");
+    say(" EXT ON|OFF   0F prefix for others\n");
+    say(" VER          model, version, image\n");
+    say(" MSR N [V]    read/write MSR N\n");
+    say(" REBOOT RECOVERY|UPDATE\n");
+    say(" FLASH ID|STATUS|CORRUPT\n");
+    say(" UPDATE [file] [/Y]  new update\n");
+    say("              image (UPDATE.VUP)\n");
+    say(" SET NN       raw feature byte\n");
+    say(" ?            this help\n\n");
+    say("Commands leave fast mode and the "
+        "prefix as they found them, except "
+        "FAST, EXT, MSR writes and SET. Without "
+        "the accelerator they stop with a "
+        "message.\n");
 }
 
 /* Copy s into d (size n) upper-cased and NUL-terminated. */
@@ -141,24 +200,25 @@ static int parse_hex(const char *s, int maxdig, unsigned long *out)
 static void describe(unsigned char val)
 {
     int first = 1;
-    if (val & FEAT_FASTCLK)   { printf("fast-clock");                          first = 0; }
-    if (val & FEAT_FASTSRAM)  { printf(first ? "fast-sram"   : " fast-sram");  first = 0; }
-    if (val & FEAT_EXTPREFIX) { printf(first ? "ext-prefix"  : " ext-prefix"); first = 0; }
-    if (first) printf("compatible");
+    if (val & FEAT_FASTCLK)   { say("fast-clock");                          first = 0; }
+    if (val & FEAT_FASTSRAM)  { say(first ? "fast-sram"   : " fast-sram");  first = 0; }
+    if (val & FEAT_EXTPREFIX) { say(first ? "ext-prefix"  : " ext-prefix"); first = 0; }
+    if (first) say("compatible");
 }
 
 /* Write the feature byte via the 0xFFFF0 snoop path and report what it means.
-   This is the write-only path (no read-back); a byte with bit 7 clear replaces
-   the whole register, one with bit 7 set ORs bits 6:0 in. */
+   This is the write-only bootstrap path (no read-back); it writes the whole
+   register.  Use it to first enable the extension prefix; once the prefix is
+   on, prefer the RDMSR/WRMSR read-modify-write path (cmd_fast). */
 static void apply(unsigned char val)
 {
     unsigned char far *p = (unsigned char far *) MK_FP(FEATURE_SEG, FEATURE_OFF);
 
     *p = val;
 
-    printf("feature <- 0x%02X  [", val);
+    say("feature <- 0x%02X  [", val);
     describe(val);
-    printf("]\n");
+    say("]\n");
 }
 
 /* CPUID (0F A2): AX selects the leaf, results come back in AX:BX:CX:DX.
@@ -245,7 +305,7 @@ static int ext_begin(const char *cmd)
     if (!was_on) {
         *p = (unsigned char)(FEAT_SETBITS | FEAT_EXTPREFIX);
         if (!prefix_on()) {              /* no accelerator: 0F is still POP CS */
-            printf("VARSITY: %s: accelerator not detected (the extension prefix did not enable).\n", cmd);
+            say("VARSITY: %s: accelerator not detected (the extension prefix did not enable).\n", cmd);
             return 0;
         }
     }
@@ -256,10 +316,180 @@ static int ext_begin(const char *cmd)
     cpuid(0, &va, &vb, &vc, &vd);
     if (vb != 0x6553 || vc != 0x4965 || vd != 0x4D43) {     /* "SeeICM" */
         ext_end();
-        printf("VARSITY: %s: accelerator not detected (CPUID vendor mismatch).\n", cmd);
+        say("VARSITY: %s: accelerator not detected (CPUID vendor mismatch).\n", cmd);
         return 0;
     }
     return 1;
+}
+
+/* --- DOWNLOAD MICROCODE: SPI config-flash access (MSR indices 2/3) ---------
+   The in-fabric SPI master is driven through WRMSR/RDMSR: index 2 frames each
+   transaction (CS#, AX[0]: 0 = assert/select), index 3 shifts one byte (WRMSR
+   AX[7:0] out on MOSI; RDMSR -> AX[15]=busy, AX[7:0]=last byte in on MISO).
+   Same prefix hazard as the other MSRs -- callers run inside ext_begin() /
+   ext_end().  Lets software erase/program/read the config
+   flash so the update slot can be rewritten or corrupted to test fallback. */
+
+static void flash_cs(int assert)         /* assert = drive CS# low (select) */
+{
+    wrmsr(2, assert ? 0u : 1u);
+}
+
+/* Shift one byte out (MOSI) and return the byte shifted in (MISO). */
+static unsigned flash_xfer(unsigned b)
+{
+    unsigned s;
+    wrmsr(3, b & 0xFFu);                          /* start the transfer */
+    do { s = (unsigned) rdmsr(3); } while (s & 0x8000u);   /* poll until not busy */
+    return s & 0xFFu;
+}
+
+/* Write-enable (WREN, 0x06) -- required before erase/program. */
+static void flash_wren(void)
+{
+    flash_cs(1); flash_xfer(0x06); flash_cs(0);
+}
+
+/* Poll the status register (0x05) until WIP (bit 0) clears. */
+static void flash_wait_wip(void)
+{
+    unsigned st;
+    do {
+        flash_cs(1);
+        flash_xfer(0x05);
+        st = flash_xfer(0);
+        flash_cs(0);
+    } while (st & 0x01u);
+}
+
+/* 4 KB sector erase (0x20) at a 24-bit flash address. */
+static void flash_sector_erase(unsigned long addr)
+{
+    flash_wren();
+    flash_cs(1);
+    flash_xfer(0x20);
+    flash_xfer((unsigned)((addr >> 16) & 0xFFu));
+    flash_xfer((unsigned)((addr >>  8) & 0xFFu));
+    flash_xfer((unsigned)( addr        & 0xFFu));
+    flash_cs(0);
+    flash_wait_wip();
+}
+
+/* UPDATE keeps the decompressed image (341 KB) in memory when it can -- the
+   accelerator gives the PCjr 640 KB -- so the floppy is read only once. A
+   huge pointer lets one farmalloc block span more than 64 KB. */
+#define VUP_HAVE_BUF
+static unsigned char huge *vup_big;
+static int vup_buf_alloc(unsigned long n)
+{
+    vup_big = (unsigned char huge *) farmalloc(n);
+    return vup_big != 0;
+}
+/* Page-sized copies: the huge pointer is normalized once per block (offset
+   < 16), so a block of <= 256 bytes never crosses its segment. */
+static void vup_buf_write(unsigned long i, const unsigned char *b, unsigned n)
+{
+    unsigned char far *d = (unsigned char far *)(vup_big + i);
+    movedata(_DS, (unsigned) b, FP_SEG(d), FP_OFF(d), n);
+}
+static void vup_buf_read(unsigned long i, unsigned char *b, unsigned n)
+{
+    unsigned char far *s = (unsigned char far *)(vup_big + i);
+    movedata(FP_SEG(s), FP_OFF(s), _DS, (unsigned) b, n);
+}
+
+/* The two page loops of UPDATE as machine code: per byte, one WRMSR to shift
+   it and an RDMSR busy poll, ~10 instructions instead of three C calls. The
+   loops keep CX = 3 (flash byte MSR) across WRMSR/RDMSR, which leave CX alone.
+   Checked byte for byte against the core in sim/build_spiloop_test.sh. SI is
+   saved by hand: Turbo C expects it preserved. */
+#define VUP_HAVE_BLOCK
+static unsigned blk_left, blk_ax;
+
+static void flash_tx_block(const unsigned char *buf, unsigned n)
+{
+    if (n == 0) return;
+    __emit__(0x56);                          /* push si */
+    _BX = n;
+    _SI = (unsigned) buf;
+    __emit__(0xFC,                           /* cld                          */
+             0xAC,                           /* top: lodsb                   */
+             0x32, 0xE4,                     /*      xor  ah,ah              */
+             0x31, 0xD2,                     /*      xor  dx,dx              */
+             0xB9, 0x03, 0x00,               /*      mov  cx,3               */
+             0x0F, 0x30,                     /*      WRMSR: shift AL         */
+             0x0F, 0x32,                     /* poll: RDMSR                  */
+             0xF6, 0xC4, 0x80,               /*      test ah,80h (busy)      */
+             0x75, 0xF9,                     /*      jnz  poll               */
+             0x4B,                           /*      dec  bx                 */
+             0x75, 0xEC,                     /*      jnz  top                */
+             0x5E);                          /* pop si */
+}
+
+static unsigned flash_rx_cmp(const unsigned char *buf, unsigned n, unsigned *got)
+{
+    if (n == 0) return 0;
+    __emit__(0x56);                          /* push si */
+    _BX = n;
+    _SI = (unsigned) buf;
+    __emit__(0x31, 0xC0,                     /* top: xor  ax,ax              */
+             0x31, 0xD2,                     /*      xor  dx,dx              */
+             0xB9, 0x03, 0x00,               /*      mov  cx,3               */
+             0x0F, 0x30,                     /*      WRMSR: shift 00         */
+             0x0F, 0x32,                     /* poll: RDMSR                  */
+             0xF6, 0xC4, 0x80,               /*      test ah,80h (busy)      */
+             0x75, 0xF9,                     /*      jnz  poll               */
+             0x3A, 0x04,                     /*      cmp  al,[si]            */
+             0x75, 0x04,                     /*      jne  done               */
+             0x46,                           /*      inc  si                 */
+             0x4B,                           /*      dec  bx                 */
+             0x75, 0xE8);                    /*      jnz  top                */
+    blk_left = _BX;                          /* done: bytes left, AL = last read */
+    blk_ax = _AX;
+    __emit__(0x5E);                          /* pop si */
+    *got = blk_ax & 0xFFu;
+    return n - blk_left;
+}
+
+/* The compressed .VUP is read into memory up front (defined below). */
+#define VUP_HAVE_FILEBUF
+static unsigned long vup_file_load(FILE *f, unsigned long n,
+                                   void (*prog)(int, unsigned long, unsigned long));
+static void vup_file_read(unsigned long off, unsigned char *b, unsigned n);
+
+#include "vupd.h"                 /* UPDATE: .VUP reader + update-slot writer */
+
+/* Read the compressed data in 32 KB DOS reads straight into a far buffer:
+   DOS can then transfer whole runs of sectors, where 512-byte reads through
+   stdio cost the PCjr's floppy (no DMA) a lot more per sector. */
+static unsigned char huge *vup_zbuf;
+
+static unsigned long vup_file_load(FILE *f, unsigned long n,
+                                   void (*prog)(int, unsigned long, unsigned long))
+{
+    unsigned long got = 0;
+    unsigned want, nr;
+    unsigned char far *d;
+
+    vup_zbuf = (unsigned char huge *) farmalloc(n ? n : 1);
+    if (!vup_zbuf) return 0;
+    fseek(f, (long) VUP_HDR_LEN, SEEK_SET);   /* drops stdio's read-ahead */
+    while (got < n) {
+        want = (n - got > 0x8000UL) ? 0x8000u : (unsigned)(n - got);
+        d = (unsigned char far *)(vup_zbuf + got);  /* normalized: no segment wrap */
+        if (_dos_read(fileno(f), d, want, &nr) != 0 || nr == 0) break;
+        got += nr;
+        if (prog) prog('R', got, n);
+        if (nr < want) break;
+    }
+    if (got == 0) { farfree(vup_zbuf); vup_zbuf = 0; }
+    return got;
+}
+
+static void vup_file_read(unsigned long off, unsigned char *b, unsigned n)
+{
+    unsigned char far *s = (unsigned char far *)(vup_zbuf + off);
+    movedata(FP_SEG(s), FP_OFF(s), _DS, (unsigned) b, n);
 }
 
 /* Print the ASCII bytes packed (low-byte-first) into a CPUID string leaf's
@@ -271,8 +501,8 @@ static void emit_str(unsigned a, unsigned b, unsigned c, unsigned d, int skip_ax
     r[0] = a; r[1] = b; r[2] = c; r[3] = d;
     for (k = skip_ax ? 1 : 0; k < 4; k++) {
         lo = r[k] & 0xFF; hi = (r[k] >> 8) & 0xFF;
-        if (lo) putchar(lo);
-        if (hi) putchar(hi);
+        if (lo) say("%c", lo);
+        if (hi) say("%c", hi);
     }
 }
 
@@ -289,7 +519,7 @@ static int cmd_ext(int argc, char *argv[])
         if      (!strcmp(a, "ON"))  on = 1;
         else if (!strcmp(a, "OFF")) on = 0;
         else {
-            printf("VARSITY: EXT: unknown option '%s' (ON|OFF)\n", argv[2]);
+            say("VARSITY: EXT: unknown option '%s' (ON|OFF)\n", argv[2]);
             return 1;
         }
     }
@@ -297,13 +527,13 @@ static int cmd_ext(int argc, char *argv[])
     if (on) ext_saved |= FEAT_EXTPREFIX;
     else    ext_saved &= ~(unsigned) FEAT_EXTPREFIX;
     ext_end();
-    printf("feature = 0x%02X  [", (unsigned char) ext_saved);
+    say("feature = 0x%02X  [", (unsigned char) ext_saved);
     describe((unsigned char) ext_saved);
-    printf("]\n");
+    say("]\n");
     return 0;
 }
 
-/* VER / ID: CPUID the accelerator, print model + version. */
+/* VER / ID: CPUID the accelerator, print model + version + running image. */
 static int cmd_ver(void)
 {
     unsigned a, b, c, d, maxleaf, leaf;
@@ -312,19 +542,25 @@ static int cmd_ver(void)
     cpuid(0, &a, &b, &c, &d);
     maxleaf = a;
 
-    printf("Model:   ");
+    say("Model:   ");
     for (leaf = 2; leaf <= 4 && leaf <= maxleaf; leaf++) {
         cpuid(leaf, &a, &b, &c, &d);
         emit_str(a, b, c, d, 0);
     }
-    printf("\n");
+    say("\n");
 
-    printf("Version: ");
+    say("Version: ");
     for (leaf = 5; leaf <= maxleaf; leaf++) {
         cpuid(leaf, &a, &b, &c, &d);
         emit_str(a, b, c, d, 0);
     }
-    printf("\n");
+    say("\n");
+
+    /* Leaf 1 CX: which MultiBoot image is running ("UP"/"RE"). */
+    cpuid(1, &a, &b, &c, &d);
+    say("Image:   %s\n", c == 0x5055 ? "update (flash 0x400000)" :
+                             c == 0x4552 ? "recovery (flash 0x000000)" :
+                             "unknown");
 
     ext_end();
     return 0;
@@ -347,7 +583,7 @@ static int cmd_fast(int argc, char *argv[])
         else if (!strcmp(a, "CLK") || !strcmp(a, "CLOCK")) fastbits = FEAT_FASTCLK;
         else if (!strcmp(a, "SRAM"))                       fastbits = FEAT_FASTSRAM;
         else {
-            printf("VARSITY: FAST: unknown option '%s' (ON|OFF|CLK|SRAM)\n", argv[2]);
+            say("VARSITY: FAST: unknown option '%s' (ON|OFF|CLK|SRAM)\n", argv[2]);
             return 1;
         }
     }
@@ -358,9 +594,9 @@ static int cmd_fast(int argc, char *argv[])
     ext_saved = val;
     ext_end();
 
-    printf("feature 0x%02X -> 0x%02X  [", (unsigned char) cur, (unsigned char) val);
+    say("feature 0x%02X -> 0x%02X  [", (unsigned char) cur, (unsigned char) val);
     describe((unsigned char) val);
-    printf("]\n");
+    say("]\n");
     return 0;
 }
 
@@ -373,32 +609,47 @@ static int cmd_msr(int argc, char *argv[])
     unsigned long idx, val;
 
     if (argc < 3 || !parse_hex(argv[2], 4, &idx)) {
-        printf("VARSITY: MSR: give a hex index (MSR N [V])\n");
+        say("VARSITY: MSR: give a hex index (MSR N [V])\n");
         return 1;
     }
     if (argc >= 4 && (!parse_hex(argv[3], 8, &val) || (idx == 0 && val > 0xFFu))) {
-        printf("VARSITY: MSR: bad hex value '%s'%s\n", argv[3],
-               idx == 0 ? " (index 0 takes a byte)" : "");
+        say("VARSITY: MSR: bad hex value '%s'%s\n", argv[3],
+            idx == 0 ? " (index 0 takes a byte)" : "");
         return 1;
     }
     if (!ext_begin("MSR")) return 1;
     if (argc < 4) {
         val = idx == 0 ? ext_saved : rdmsr((unsigned) idx);
         ext_end();
-        printf("MSR %X = %08lX", (unsigned) idx, val);
+        say("MSR %X = %08lX", (unsigned) idx, val);
     } else {
         if (idx == 0) ext_saved = (unsigned) val;
         else          wrmsr((unsigned) idx, val);
         ext_end();
-        printf("MSR %X <- %08lX", (unsigned) idx, val);
+        say("MSR %X <- %08lX", (unsigned) idx, val);
     }
     if (idx == 0) {
-        printf("  [");
+        say("  [");
         describe((unsigned char) val);
-        printf("]");
+        say("]");
     }
-    printf("\n");
+    say("\n");
     return 0;
+}
+
+/* After a MultiBoot fallback (a jump into an image that did not configure),
+   the FPGA keeps its strike count until power is cycled, and every warm
+   reboot goes to the fallback image -- recovery (UG380, Fallback MultiBoot). */
+#define FALLBACK_NOTE "Running in recovery: if the last update boot failed, the FPGA " \
+                      "only warm-reboots into recovery until the power is cycled. If it " \
+                      "comes back up in recovery, power-cycle the PCjr.\n"
+
+/* Running in the recovery image? (CPUID leaf 1 CX = "RE"; inside ext_begin.) */
+static int in_recovery(void)
+{
+    unsigned a, b, c, d;
+    cpuid(1, &a, &b, &c, &d);
+    return c == 0x4552;
 }
 
 /* REBOOT RECOVERY|UPDATE: warm-reboot the accelerator into the recovery or
@@ -410,25 +661,80 @@ static int cmd_reboot(int argc, char *argv[])
     unsigned slot;
 
     if (argc < 3) {
-        printf("VARSITY: REBOOT needs RECOVERY or UPDATE\n");
+        say("VARSITY: REBOOT needs RECOVERY or UPDATE\n");
         return 1;
     }
     upcase(a, argv[2], sizeof(a));
     if      (!strcmp(a, "RECOVERY") || !strcmp(a, "REC"))  slot = 0;
     else if (!strcmp(a, "UPDATE")   || !strcmp(a, "UPD"))  slot = 1;
     else {
-        printf("VARSITY: REBOOT: unknown target '%s' (RECOVERY|UPDATE)\n", argv[2]);
+        say("VARSITY: REBOOT: unknown target '%s' (RECOVERY|UPDATE)\n", argv[2]);
         return 1;
     }
 
     if (!ext_begin("REBOOT")) return 1;
-    printf("Rebooting into the %s image...\n", slot ? "update" : "recovery");
+    if (slot && in_recovery()) {
+        say(FALLBACK_NOTE);
+        say("Press a key to reboot, Esc to cancel.\n");
+        if (getch() == 27) { ext_end(); return 1; }
+    }
+    say("Rebooting into the %s image...\n", slot ? "update" : "recovery");
     fflush(stdout);              /* flush before the device reconfigures */
     wrmsr(1, slot);              /* boot-control MSR: triggers IPROG, no return */
 
     ext_end();
-    printf("VARSITY: reboot did not take effect.\n");
+    say("VARSITY: reboot did not take effect.\n");
     return 1;
+}
+
+/* FLASH ID|STATUS|CORRUPT: exercise the DOWNLOAD MICROCODE SPI path against
+   the config flash.  CORRUPT erases the first sector of the update slot, so
+   its bitstream sync word is gone: at the next power-up the recovery image's
+   slot probe finds no bitstream there and recovery stays (a test of the
+   empty-slot path; an update interrupted before its last step looks the
+   same). */
+static int cmd_flash(int argc, char *argv[])
+{
+    char a[12];
+    unsigned mfr, typ, cap, st;
+    int rc = 0;
+
+    if (argc < 3) {
+        say("VARSITY: FLASH needs ID, STATUS, or CORRUPT\n");
+        return 1;
+    }
+    upcase(a, argv[2], sizeof(a));
+    if (strcmp(a, "ID") && strcmp(a, "STATUS") && strcmp(a, "CORRUPT")) {
+        say("VARSITY: FLASH: unknown option '%s' (ID|STATUS|CORRUPT)\n", argv[2]);
+        return 1;
+    }
+    if (!ext_begin("FLASH")) return 1;
+
+    if (!strcmp(a, "ID")) {
+        flash_cs(1);
+        flash_xfer(0x9F);
+        mfr = flash_xfer(0);
+        typ = flash_xfer(0);
+        cap = flash_xfer(0);
+        flash_cs(0);
+        say("Flash JEDEC ID: %02X %02X %02X%s\n", mfr, typ, cap,
+               (mfr == 0xEF) ? "  (Winbond)" : "");
+    }
+    else if (!strcmp(a, "STATUS")) {
+        flash_cs(1); flash_xfer(0x05); st = flash_xfer(0); flash_cs(0);
+        say("Flash status: 0x%02X  (WIP=%u WEL=%u)\n",
+               st, st & 1u, (st >> 1) & 1u);
+    }
+    else if (!strcmp(a, "CORRUPT")) {
+        say("Erasing the update slot's first 4 KB (0x400000)...\n");
+        flash_sector_erase(0x400000UL);
+        say("Done. The update image's sync word is gone: at the next power-on "
+            "recovery finds no bitstream in the slot and stays. VARSITY UPDATE "
+            "writes a new image.\n");
+    }
+
+    ext_end();
+    return rc;
 }
 
 static int cmd_set(int argc, char *argv[])
@@ -436,14 +742,156 @@ static int cmd_set(int argc, char *argv[])
     unsigned char val;
 
     if (argc < 3) {
-        printf("VARSITY: SET needs a hex byte (e.g. VARSITY SET 03)\n");
+        say("VARSITY: SET needs a hex byte (e.g. VARSITY SET 03)\n");
         return 1;
     }
     if (!parse_hex_byte(argv[2], &val)) {
-        printf("VARSITY: bad hex byte '%s'\n", argv[2]);
+        say("VARSITY: bad hex byte '%s'\n", argv[2]);
         return 1;
     }
     apply(val);
+    return 0;
+}
+
+/* UPDATE [file] [/Y]: write a new update image into the update slot of the
+   config flash, from a .VUP made by vupack.py -- no JTAG needed. The file is
+   fully decompressed and CRC-checked before anything is erased; then the
+   slot (0x400000) is erased, programmed and read back to verify. Only the
+   update slot is ever written: the recovery image at 0x000000 stays intact,
+   so if anything goes wrong the board still boots (into recovery) and the
+   update can be run again. */
+static int upd_last = -1;
+static unsigned long upd_t_prog;         /* BIOS tick when programming began */
+static unsigned long upd_t_read, upd_t_dec;  /* ... reading the file / decompressing began */
+
+/* BIOS timer ticks since midnight (18.2 per second). */
+static unsigned long ticks(void)
+{
+    return *(unsigned long far *) MK_FP(0x0040, 0x006C);
+}
+
+/* Print a tick interval as seconds with one decimal. */
+static void say_secs(const char *what, unsigned long t0, unsigned long t1)
+{
+    unsigned long d = (t1 - t0) * 100UL / 182UL;           /* tenths of a second */
+    say("  %s %lu.%lu s\n", what, d / 10UL, d % 10UL);
+}
+
+static void upd_progress(int phase, unsigned long done, unsigned long total)
+{
+    int pct = (int)((done * 100UL) / total);
+    const char *name = phase == 'R' ? "reading file     " : phase == 'C' ? "checking file    " :
+                       phase == 'E' ? "erasing slot     " : "writing+verifying";
+    if (phase != upd_last) {
+        if (upd_last != -1) say("\n");
+        if (phase == 'R') upd_t_read = ticks();
+        if (phase == 'C') upd_t_dec = ticks();
+        if (phase == 'P') upd_t_prog = ticks();
+        upd_last = phase;
+    }
+    say("\r  %s %3d%%", name, pct);
+    fflush(stdout);
+}
+
+static int yes(const char *q)
+{
+    int c;
+    say("%s [Y/N] ", q);
+    fflush(stdout);
+    do { c = toupper(getch()); } while (c != 'Y' && c != 'N');
+    say("%c\n", c);
+    return c == 'Y';
+}
+
+static int cmd_update(int argc, char *argv[])
+{
+    const char *path = "UPDATE.VUP";
+    int i, assume_yes = 0, rc;
+    unsigned long t0, t1, t2;
+    vup_hdr h;
+    char a[8];
+
+    for (i = 2; i < argc; i++) {
+        upcase(a, argv[i], sizeof(a));
+        if (!strcmp(a, "/Y")) assume_yes = 1;
+        else path = argv[i];
+    }
+
+    /* Fast mode for the whole update (decompression, CRC and the flash
+       loops are CPU-bound); ext_end() puts back what was there. */
+    if (!ext_begin("UPDATE")) return 1;
+    wrmsr(0, ext_saved | FEAT_FASTBOTH | FEAT_EXTPREFIX);
+
+    say("Update file %s\n", path);
+    vup_progress = upd_progress;
+    upd_last = -1;
+    t0 = upd_t_read = upd_t_dec = ticks();
+    rc = vup_check(path, &h);
+    t1 = ticks();
+    if (rc != VUP_OK) {
+        say("\nVARSITY: UPDATE: %s -- nothing was written.\n", vup_strerror(rc));
+        ext_end();
+        return 1;
+    }
+    say("\n  checked: CRC %08lX OK\n", h.crc);
+    say("  size:    %lu bytes\n", h.len);
+    say("  part:    %s\n", h.part);
+    say("  built:   %s\n", h.label[0] ? h.label : "?");
+    if (vup_inmem) {
+        say_secs("reading file took", upd_t_read, upd_t_dec);
+        say_secs("decompress+check took", upd_t_dec, t1);
+    }
+    else say_secs("check took", t0, t1);
+    say("  %s\n", vup_buffered ? "image held in memory (no more floppy reads)" :
+                      vup_ram_bad  ? "WARNING: the copy in memory did not read back correctly "
+                                     "(RAM fault?) -- decompressing again while writing" :
+                      vup_inmem    ? "not enough memory for the image: decompressing again "
+                                     "while writing" :
+                                     "not enough memory (JRCONFIG.SYS loaded?): the file is "
+                                     "read again while writing");
+
+    if (!assume_yes &&
+        !yes("Write it to the update slot? (the recovery image is not touched)")) {
+        ext_end();
+        return 1;
+    }
+
+    upd_last = -1;
+    t1 = ticks();
+    upd_t_prog = t1;
+    rc = vup_write(path, &h);
+    t2 = ticks();
+    if (rc != VUP_OK) {
+        say("\nVARSITY: UPDATE FAILED: %s\n", vup_strerror(rc));
+        if (rc == VUP_E_VERIFY && vup_bad_addr)
+            say("  first difference at 0x%06lX: read %02X, expected %02X\n",
+                   vup_bad_addr, vup_bad_got, vup_bad_want);
+        if (rc == VUP_E_PROTECT || rc == VUP_E_WEL || rc == VUP_E_TIMEOUT)
+            say("  flash status register: 0x%02X\n", vup_status);
+        say("The recovery image is intact. If the update slot is now damaged the "
+            "board falls back to recovery on the next boot; run UPDATE again.\n");
+        ext_end();
+        return 1;
+    }
+    say("\nUpdate written and verified.\n");
+    say_secs("erase took", t1, upd_t_prog);
+    say_secs("write+verify took", upd_t_prog, t2);
+
+    /* From recovery a warm reboot may not reach the new image (after a
+       failed update boot the FPGA only warm-reboots into recovery until the
+       power is cycled), and nothing tells the two cases apart; a
+       power-cycle always works. From the update image it is fine. */
+    if (in_recovery()) {
+        say("Power-cycle the PCjr to start the new update image.\n");
+    } else if (assume_yes || yes("Reboot into the new update image now?")) {
+        say("Rebooting into the update image...\n");
+        fflush(stdout);
+        wrmsr(1, 1);                 /* boot-control MSR: IPROG to the update slot */
+        say("VARSITY: reboot did not take effect.\n");
+    } else {
+        say("It takes effect on the next power-on (or VARSITY REBOOT UPDATE).\n");
+    }
+    ext_end();
     return 0;
 }
 
@@ -467,8 +915,10 @@ int main(int argc, char *argv[])
     if (!strcmp(cmd, "VER") || !strcmp(cmd, "ID")) return cmd_ver();
     if (!strcmp(cmd, "MSR"))  return cmd_msr(argc, argv);
     if (!strcmp(cmd, "REBOOT")) return cmd_reboot(argc, argv);
+    if (!strcmp(cmd, "FLASH")) return cmd_flash(argc, argv);
+    if (!strcmp(cmd, "UPDATE")) return cmd_update(argc, argv);
     if (!strcmp(cmd, "SET"))  return cmd_set(argc, argv);
 
-    printf("VARSITY: unknown command '%s' (try VARSITY ?)\n", argv[1]);
+    say("VARSITY: unknown command '%s' (try VARSITY ?)\n", argv[1]);
     return 1;
 }
