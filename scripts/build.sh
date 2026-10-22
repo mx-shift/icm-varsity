@@ -4,17 +4,21 @@
 #
 # Assembles the microcode, then drives ISE 14.7 (xtclsh) to build BOTH the
 # recovery and update bitstreams and merge them into a single MultiBoot SPI
-# PROM image (build/icm_varsity.mcs): recovery at flash 0x000000, update at
-# 0x400000. Run on the CentOS 6 build VM (ISE only runs there); see README and
+# PROM image: recovery at flash 0x000000, update at 0x400000. Two flashable
+# outputs:
+#   build/icm_varsity.mcs  -- Intel hex, for iMPACT / JTAG flashing
+#   build/icm_varsity.bin  -- raw 16 MB image (0xFF-padded), for flashrom
+# Run on the CentOS 6 build VM (ISE only runs there); see README and
 # docs/multiboot.md.
 #
-#   bash scripts/build.sh                 # both images + the merged .mcs
+#   bash scripts/build.sh                 # both images + the merged .mcs/.bin
 #   ICM_IMAGE=recovery bash scripts/build.sh   # just one image (quick check)
 #
 # Env overrides:
 #   ISE_SETTINGS  path to ISE settings64.sh (default below)
 #   PYTHON        python interpreter for the assembler (default: python)
 #   ICM_IMAGE     recovery | update — build only that one (skip the .mcs merge)
+#   ICM_VERSION   CPUID version string (default: git describe of the build tree)
 #######################################################################
 set -eo pipefail
 
@@ -46,7 +50,7 @@ echo "==> Assembling microcode ($("$PYTHON" --version 2>&1)) ..."
     microcode/icm_varsity_microcode.txt --coe "$OUT/icm_varsity_microcode.coe"
 
 # (cwd is $REPO; avoid `git -C`, unsupported by the VM's git 1.7.1)
-GIT_VERSION=$(git describe --tags --dirty --always 2>/dev/null || echo unknown)
+GIT_VERSION="${ICM_VERSION:-$(git describe --tags --dirty --always 2>/dev/null || echo unknown)}"
 "$PYTHON" scripts/gen_cpuid_data.py "$GIT_VERSION" rtl/eu_cpuid_data.vh
 echo "==> CPUID version stamp: $GIT_VERSION"
 
@@ -107,6 +111,27 @@ promgen -w -spi -p mcs -s 16384 -o "$MCS" \
         -u 400000 "$OUT/update.bit"
 
 [ -f "$MCS" ] || { echo "ERROR: .mcs not produced ($MCS)" >&2; exit 1; }
+
+# --- 5. Raw flash image for flashrom (and any in-system SPI writer).
+#        flashrom requires a binary EXACTLY the size of the device, so we pad
+#        the .mcs out to the full 16 MB with 0xFF (the erased state -- lets
+#        flashrom skip unchanged sectors). promgen's own -p bin truncates to the
+#        last data byte, so convert the .mcs with objcopy instead: its ihex
+#        reader handles the extended-address records and --pad-to/--gap-fill give
+#        a clean, full-size, no-massaging-needed image. (.mcs stays for iMPACT.)
+BIN="$OUT/icm_varsity.bin"
+FLASH_BYTES=16777216        # W25Q128JV = 128 Mbit = 16 MB
+if command -v objcopy >/dev/null 2>&1; then
+    objcopy -I ihex -O binary --pad-to "$FLASH_BYTES" --gap-fill 0xFF "$MCS" "$BIN"
+    actual=$(stat -c %s "$BIN" 2>/dev/null || echo 0)
+    if [ "$actual" != "$FLASH_BYTES" ]; then
+        echo "ERROR: $BIN is $actual bytes, expected $FLASH_BYTES" >&2; exit 1
+    fi
+else
+    echo "WARNING: objcopy not found -- skipping flashrom .bin (only .mcs produced)" >&2
+    BIN=""
+fi
+
 echo "==> SUCCESS"
-ls -l "$OUT/recovery.bit" "$OUT/update.bit" "$MCS"
-if command -v sha256sum >/dev/null 2>&1; then sha256sum "$MCS"; fi
+ls -l "$OUT/recovery.bit" "$OUT/update.bit" "$MCS" ${BIN:+"$BIN"}
+if command -v sha256sum >/dev/null 2>&1; then sha256sum "$MCS" ${BIN:+"$BIN"}; fi

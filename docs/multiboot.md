@@ -129,8 +129,11 @@ capture O[15:0]>, 30A1, 000D (DESYNC), 2000`.
 
 `scripts/build.sh` builds **both** images (recovery, and update with
 `-define UPDATE_IMAGE` ⇒ `IS_RECOVERY=0`) through the full ISE flow, then
-`promgen -spi` merges them (recovery @ `0x0`, update @ `0x400000`, 16 MB) into
-`build/icm_varsity.mcs`, for **iMPACT / JTAG**.
+`promgen -spi` merges them (recovery @ `0x0`, update @ `0x400000`) into two
+flashable outputs:
+- `build/icm_varsity.mcs` — Intel hex, for **iMPACT / JTAG**.
+- `build/icm_varsity.bin` — raw **16 MB** image, `0xFF`-padded, for
+  **flashrom** / any in-system SPI writer.
 
 Both images get `golden_config_addr:0x000000` and
 `next_config_register_write:Disable`, and RESET_ON_ERROR through the "Retry
@@ -139,6 +142,14 @@ options string is overridden by ISE's own default), so a configuration error
 falls back to recovery. The recovery↔update auto-jump is done in fabric, not
 `next_config_reboot`. `ICM_IMAGE=recovery|update bash scripts/build.sh` builds
 just one.
+
+**The `.bin` must be exactly the device size** (W25Q128JV = `16777216` bytes) —
+flashrom rejects anything else, and unused space is `0xFF` so it can skip
+unchanged sectors. `promgen -p bin` is *not* used: it truncates to the last data
+byte. Instead the `.mcs` is converted with
+`objcopy -I ihex -O binary --pad-to 16777216 --gap-fill 0xFF` (its ihex reader
+handles the extended-address records). Flash with e.g.
+`flashrom -p <programmer> -c W25Q128.V -w build/icm_varsity.bin`.
 
 ## DOWNLOAD MICROCODE — in-fabric SPI flash engine
 
