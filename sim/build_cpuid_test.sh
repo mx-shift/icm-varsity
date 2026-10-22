@@ -5,6 +5,7 @@
 # a given leaf, then prints AX:BX:CX:DX.
 #
 #   ./obj_dir_cpuid/cpuid_test <leaf>     # leaf 0 = vendor "SeeICM" + max-leaf
+#   VERILATOR_DEFINES=+define+UPDATE_IMAGE builds the update-image variant
 #
 set -e
 cd "$(dirname "$0")"
@@ -17,7 +18,7 @@ python3 "$REPO/microcode/ucode_assembler.py" assemble \
 GIT_VERSION=$(cd "$REPO" && git describe --tags --dirty --always 2>/dev/null || echo unknown)
 python3 "$REPO/scripts/gen_cpuid_data.py" "$GIT_VERSION" "$REPO/rtl/eu_cpuid_data.vh"
 
-verilator --cc --exe --build -O3 --top-module tb_top \
+verilator --cc --exe --build -O3 --top-module tb_top ${VERILATOR_DEFINES:-} \
     -I"$REPO/rtl" \
     --x-assign fast --x-initial fast \
     -CFLAGS '-O3 -std=c++17 -march=native' \

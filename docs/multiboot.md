@@ -164,6 +164,11 @@ The engine bit-bangs all four directly — no `STARTUP_SPARTAN6` (which has no
 Software builds any flash command from these (WREN `06`, sector-erase `20`,
 page-program `02`, read `03`, status `05`, JEDEC ID `9F`).
 
+## Telling the images apart
+
+- **CPUID leaf 1 CX** = `"UP"` (0x5055) in the update image, `"RE"` (0x4552)
+  in recovery.
+
 ## Verification
 
 - **Sims** (Verilator):
