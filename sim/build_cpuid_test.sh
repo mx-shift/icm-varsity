@@ -24,7 +24,7 @@ verilator --cc --exe --build -O3 --top-module tb_top \
     -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-fatal \
     --Mdir obj_dir_cpuid -o cpuid_test \
     tb_top.sv icm_cpu_sim.v sim_models.v \
-    "$REPO/rtl/eu.v" "$REPO/rtl/biu_min.v" \
+    "$REPO/rtl/eu.v" "$REPO/rtl/biu_min.v" "$REPO/rtl/spi_flash.v" \
     cpuid_test.cpp
 
 echo "built: $(pwd)/obj_dir_cpuid/cpuid_test"

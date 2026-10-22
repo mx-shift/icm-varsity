@@ -91,8 +91,16 @@ module icm_varsity
 
     output              BUF1_OE_n,
     output              BUF2_OE_n,
-    output              BUF2_DIR
+    output              BUF2_DIR,
 
+    // SPI configuration-flash pins (dual-purpose config pins, post-config user
+    // I/O) for DOWNLOAD MICROCODE. Bit-banged by spi_flash.v: see docs/multiboot.md.
+    //   FLASH_CLK -> CCLK (P70)   FLASH_CS_N -> CSO_B (P38)
+    //   FLASH_MOSI-> MOSI (P64)   FLASH_MISO <- DIN   (P65)
+    output              FLASH_CLK,
+    output              FLASH_CS_N,
+    output              FLASH_MOSI,
+    input               FLASH_MISO
 
   );
 
@@ -150,6 +158,12 @@ wire        t_eu_boot_reboot;         // WRMSR idx 1: EU warm-reboot strobe (cor
 wire        t_eu_boot_slot;           // reboot target: 0=recovery, 1=update
 reg         t_reboot_req  = 1'b0;     // sticky reboot request (held until reconfig)
 reg         t_reboot_slot = 1'b0;
+wire        t_eu_flash_cs_wr;         // WRMSR idx 2: EU -> SPI master, drive CS#
+wire        t_eu_flash_cs;            // flash CS# value (= AX[0])
+wire        t_eu_flash_xfer_wr;       // WRMSR idx 3: EU -> SPI master, shift one byte
+wire [7:0]  t_eu_flash_tx;            // SPI byte to shift out (= AX[7:0])
+wire [7:0]  t_flash_rx;               // SPI master -> EU, last byte shifted in
+wire        t_flash_busy;             // SPI master -> EU, engine busy
 wire [7:0] t_sram_d_out;
 
 
@@ -335,6 +349,12 @@ eu_core               EU_CORE
     .EU_FEATURE_DATA        (t_eu_feature_reg_data),
     .EU_BOOT_REBOOT         (t_eu_boot_reboot),
     .EU_BOOT_SLOT           (t_eu_boot_slot),
+    .EU_FLASH_CS_WR         (t_eu_flash_cs_wr),
+    .EU_FLASH_CS            (t_eu_flash_cs),
+    .EU_FLASH_XFER_WR       (t_eu_flash_xfer_wr),
+    .EU_FLASH_TX            (t_eu_flash_tx),
+    .FLASH_RX               (t_flash_rx),
+    .FLASH_BUSY             (t_flash_busy),
     .EU_REGISTER_R3         (t_eu_register_r3),
     .EU_PREFIX_LOCK         (t_eu_prefix_lock),
     .EU_FLAG_I              (t_eu_flag_i),
@@ -389,6 +409,31 @@ icap_reboot
     .slot       (t_reboot_slot),
     .busy       ()
   );
+
+
+//------------------------------------------------------------------------
+// DOWNLOAD MICROCODE -- in-fabric SPI master for the config flash
+//------------------------------------------------------------------------
+// Software drives this via WRMSR/RDMSR indices 2 (CS#) and 3 (byte shift /
+// status) to erase/program/read the SPI configuration flash at run time. The
+// flash sits on the dual-purpose config pins (now user I/O). See spi_flash.v.
+spi_flash
+  SPI_FLASH
+  (
+    .clk        (core_clk_int),
+    .reset      (t_reset_d4),
+    .cs_set_wr  (t_eu_flash_cs_wr),
+    .cs_val     (t_eu_flash_cs),
+    .xfer_wr    (t_eu_flash_xfer_wr),
+    .tx_data    (t_eu_flash_tx),
+    .rx_data    (t_flash_rx),
+    .busy       (t_flash_busy),
+    .spi_sck    (FLASH_CLK),
+    .spi_cs_n   (FLASH_CS_N),
+    .spi_mosi   (FLASH_MOSI),
+    .spi_miso   (FLASH_MISO)
+  );
+
 
 
 

@@ -20375,10 +20375,10 @@ p 00 00000 00001 0FA5
 p 01 00000 00001 1002
 p 01 00000 00001 0FAA
 #
-# Unassigned index: ignore the write, redispatch via the shared tail
+# Not index 0 or 1: continue the WRMSR index dispatch at 0x0FBA
 p 00 00000 00001 0FA6
 p 01 00000 00001 1000
-p 01 00000 00001 0F93
+p 01 00000 00001 0FBA
 #
 # Feature-register write: extended micro-op sub-op 2 (0x80000002) -- strobes
 # AX[7:0] into feature_reg (EU_FEATURE_WR in eu.v).
@@ -20415,10 +20415,10 @@ p 00 00000 00001 0FB1
 p 01 00000 00001 6E29
 p 01 00000 00001 0000
 #
-# If nonzero (not index 0) jump to the read-as-zero path (0x0FAC)
+# If nonzero (not index 0) jump to the next index compare (0x0FB5)
 p 00 00000 00001 0FB2
 p 01 00000 00001 1001
-p 01 00000 00001 0FAC
+p 01 00000 00001 0FB5
 #
 # Index 0: feature-register read -- sub-op 1 (0x80000001).
 p 00 00000 00001 0FB3
@@ -20426,6 +20426,31 @@ p 01 00000 00001 8000
 p 01 00000 00001 0001
 #
 p 00 00000 00001 0FB4
+p 01 00000 00001 1000
+p 01 00000 00001 0F93
+#
+# r0 = 0x0003 (compare CX == 3)
+p 00 00000 00001 0FB5
+p 01 00000 00001 59FF
+p 01 00000 00001 0003
+#
+# Dummy = CX XOR r0  (zero if CX == 3)
+p 00 00000 00001 0FB6
+p 01 00000 00001 6E29
+p 01 00000 00001 0000
+#
+# If nonzero (not index 3) jump to the read-as-zero path (0x0FAC)
+p 00 00000 00001 0FB7
+p 01 00000 00001 1001
+p 01 00000 00001 0FAC
+#
+# Index 3: flash status read -- sub-op 6 (0x80000006): AX = {busy, 0, rx_byte},
+# DX = 0.
+p 00 00000 00001 0FB8
+p 01 00000 00001 8000
+p 01 00000 00001 0006
+#
+p 00 00000 00001 0FB9
 p 01 00000 00001 1000
 p 01 00000 00001 0F93
 #
@@ -20440,6 +20465,72 @@ p 01 00000 00001 53FF
 p 01 00000 00001 0000
 #
 p 00 00000 00001 0FAE
+p 01 00000 00001 1000
+p 01 00000 00001 0F93
+#
+# -----------------------------------------------------
+#  DOWNLOAD MICROCODE -- SPI config-flash access (RDMSR/WRMSR indices 2/3).
+#  The in-fabric SPI master (spi_flash.v) lets software erase/program/read the
+#  configuration flash so the update slot can be rewritten in the field (and
+#  deliberately corrupted to test the MultiBoot fallback). Software frames a
+#  flash transaction with CS# (idx 2) and shifts bytes (idx 3), polling status
+#  via RDMSR idx 3. See docs/multiboot.md.
+# -----------------------------------------------------
+#
+# --- WRMSR index dispatch, continued (entered from 0x0FA6) ---
+# r0 = 0x0002 (compare CX == 2)
+p 00 00000 00001 0FBA
+p 01 00000 00001 59FF
+p 01 00000 00001 0002
+#
+# Dummy = CX XOR r0  (zero if CX == 2)
+p 00 00000 00001 0FBB
+p 01 00000 00001 6E29
+p 01 00000 00001 0000
+#
+# If zero (index 2) jump to the flash-CS# write handler (0x0FE0)
+p 00 00000 00001 0FBC
+p 01 00000 00001 1002
+p 01 00000 00001 0FE0
+#
+# r0 = 0x0003 (compare CX == 3)
+p 00 00000 00001 0FBD
+p 01 00000 00001 59FF
+p 01 00000 00001 0003
+#
+# Dummy = CX XOR r0  (zero if CX == 3)
+p 00 00000 00001 0FBE
+p 01 00000 00001 6E29
+p 01 00000 00001 0000
+#
+# If zero (index 3) jump to the flash-xfer handler (0x0FE2)
+p 00 00000 00001 0FBF
+p 01 00000 00001 1002
+p 01 00000 00001 0FE2
+#
+# Unassigned index: ignore the write, redispatch via the shared tail
+p 00 00000 00001 0FC0
+p 01 00000 00001 1000
+p 01 00000 00001 0F93
+#
+# Flash CS# write: sub-op 4 (0x80000004) -- drives CS# from AX[0]
+# (combinational EU_FLASH_CS_WR in eu.v). 0 = assert (select), 1 = deassert.
+p 00 00000 00001 0FE0
+p 01 00000 00001 8000
+p 01 00000 00001 0004
+#
+p 00 00000 00001 0FE1
+p 01 00000 00001 1000
+p 01 00000 00001 0F93
+#
+# Flash byte shift: sub-op 5 (0x80000005) -- shifts AX[7:0] out on MOSI and the
+# incoming byte in on MISO (combinational EU_FLASH_XFER_WR in eu.v). Software
+# polls RDMSR idx 3 until busy clears, then reads the shifted-in byte.
+p 00 00000 00001 0FE2
+p 01 00000 00001 8000
+p 01 00000 00001 0005
+#
+p 00 00000 00001 0FE3
 p 01 00000 00001 1000
 p 01 00000 00001 0F93
 #

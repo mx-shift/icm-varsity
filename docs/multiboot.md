@@ -3,8 +3,9 @@
 The 16 MB configuration flash holds two full bitstreams: an immutable
 **recovery** image and a field-updatable **update** image. Software
 warm-reboots between them through `ICAP_SPARTAN6` (`VARSITY REBOOT`, the
-boot-control MSR), and a jump into an image that does not configure falls
-back to recovery.
+boot-control MSR), a jump into an image that does not configure falls back
+to recovery, and the in-fabric SPI flash engine (`DOWNLOAD MICROCODE`) lets
+software rewrite the update slot.
 
 ## Flash map (W25Q128JV, 16 MB, 24-bit addressable)
 
@@ -54,3 +55,32 @@ GENERAL4=`0x16`.
 32C1, <{op,RC[23:16]}>, 3301, 2100, 30A1, 000E (IPROG), 2000`.
 
 **IPROG command = `0x000E`** (CMD value `01110`).
+
+## DOWNLOAD MICROCODE — in-fabric SPI flash engine
+
+`rtl/spi_flash.v` is a byte-level SPI master (mode 0, MSB first, SCK = core/32
+≈ 3.4 MHz) that lets software erase/program/read the **config flash at run
+time**, so the update slot (`0x400000`) can be rewritten in the field.
+
+On Spartan-6 the four config-flash pins are **dual-purpose**: after
+configuration `CCLK`, `CSO_B`, `MOSI` and `DIN` become ordinary user I/O
+(UG380: "CCLK … after configuration, it is a user pin unless PERSIST is used").
+The engine bit-bangs all four directly — no `STARTUP_SPARTAN6` (which has no
+`USRCCLKO` on Spartan-6 anyway). UCF: `CCLK`=P70, `CSO_B`=P38 (CS#), `MOSI`=P64
+(DI), `DIN`=P65 (DO).
+
+**Software ABI** (on the MSR path — needs the extension prefix enabled):
+
+| op | index (CX) | sub-op | effect |
+|---|---|---|---|
+| `WRMSR` | 2 | 4 | drive CS# = `AX[0]` (0 = assert) — frames a transaction |
+| `WRMSR` | 3 | 5 | shift one byte: `AX[7:0]` out (MOSI), one in (MISO) |
+| `RDMSR` | 3 | 6 | `AX[15]` = SPI busy, `AX[7:0]` = last byte shifted in |
+
+Software builds any flash command from these (WREN `06`, sector-erase `20`,
+page-program `02`, read `03`, status `05`, JEDEC ID `9F`).
+
+## Verification
+
+- `sim/build_flash_test.sh` reads the JEDEC ID (`EF 40 18`) through the whole
+  WRMSR/RDMSR → `spi_flash` → behavioural-flash chain in Verilator.

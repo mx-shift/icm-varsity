@@ -75,6 +75,10 @@ module eu_core
     output [7:0]        EU_FEATURE_DATA,        // WRMSR: feature byte (= AX[7:0])
     output              EU_BOOT_REBOOT,         // WRMSR index 1: warm-reboot strobe
     output              EU_BOOT_SLOT,           // reboot target: 0=recovery, 1=update (= AX[0])
+    output              EU_FLASH_CS_WR,         // WRMSR index 2: strobe to drive flash CS#
+    output              EU_FLASH_CS,            // flash CS# value (= AX[0]); 0 = assert
+    output              EU_FLASH_XFER_WR,       // WRMSR index 3: strobe to shift one SPI byte
+    output [7:0]        EU_FLASH_TX,            // SPI byte to shift out (= AX[7:0])
 
 
     input               BIU_DONE,               // BIU to EU Signals
@@ -97,7 +101,10 @@ module eu_core
     input [15:0]        BIU_REGISTER_REG,
     input [15:0]        BIU_RETURN_DATA,
 
-    input [7:0]         BIU_FEATURE             // Feature bits (bit2 = "0F is extension prefix")
+    input [7:0]         BIU_FEATURE,            // Feature bits (bit2 = "0F is extension prefix")
+
+    input [7:0]         FLASH_RX,               // RDMSR index 3: last SPI byte shifted in
+    input               FLASH_BUSY              // RDMSR index 3: SPI engine busy
 
   );
 
@@ -261,6 +268,19 @@ assign EU_FEATURE_DATA      = eu_register_ax[7:0];
 // machinery lives at the top level (icap_reboot). No register writeback.
 assign EU_BOOT_REBOOT       = (eu_op_ext_act == 1'b1 && eu_opcode_immediate == 16'h0003) ? 1'b1 : 1'b0;
 assign EU_BOOT_SLOT         = eu_register_ax[0];
+
+// DOWNLOAD MICROCODE -- SPI config-flash access (sub-ops 4/5/6, behind
+// WRMSR/RDMSR indices 2/3). The flash holds the recovery + update bitstreams;
+// software drives the in-fabric SPI master (spi_flash.v at the top level) to
+// erase/program/read it, so the update slot can be rewritten (or corrupted to
+// test the MultiBoot fallback). See docs/multiboot.md.
+//   sub-op 4 (WRMSR idx 2): drive CS#  -- AX[0] frames each SPI transaction.
+//   sub-op 5 (WRMSR idx 3): shift one byte -- AX[7:0] out (MOSI), in (MISO).
+//   sub-op 6 (RDMSR idx 3): handled in the writeback block (reads FLASH_*).
+assign EU_FLASH_CS_WR       = (eu_op_ext_act == 1'b1 && eu_opcode_immediate == 16'h0004) ? 1'b1 : 1'b0;
+assign EU_FLASH_CS          = eu_register_ax[0];
+assign EU_FLASH_XFER_WR     = (eu_op_ext_act == 1'b1 && eu_opcode_immediate == 16'h0005) ? 1'b1 : 1'b0;
+assign EU_FLASH_TX          = eu_register_ax[7:0];
 
 
 
@@ -736,6 +756,9 @@ else
     //           combinationally via EU_FEATURE_WR (no GP-reg writeback).
     //   imm 3 = WRMSR (0F 30), index 1: warm-reboot, handled combinationally
     //           via EU_BOOT_REBOOT (no GP-reg writeback).
+    //   imm 4 = WRMSR (0F 30), index 2: flash CS#, combinational (EU_FLASH_CS_WR).
+    //   imm 5 = WRMSR (0F 30), index 3: flash byte shift, comb (EU_FLASH_XFER_WR).
+    //   imm 6 = RDMSR (0F 32), index 3: flash status -> AX (busy|rx), DX=0.
     if (eu_op_ext_act == 1'b1)
       begin
         if (eu_opcode_immediate == 16'h0000)
@@ -748,6 +771,13 @@ else
         else if (eu_opcode_immediate == 16'h0001)
           begin
             eu_register_ax <= { 8'h00, BIU_FEATURE };
+            eu_register_dx <= 16'h0000;
+          end
+        else if (eu_opcode_immediate == 16'h0006)
+          begin
+            // RDMSR index 3 (flash status): AX[15] = SPI engine busy,
+            // AX[7:0] = last byte shifted in (the read-data of the prior xfer).
+            eu_register_ax <= { FLASH_BUSY, 7'h00, FLASH_RX };
             eu_register_dx <= 16'h0000;
           end
       end

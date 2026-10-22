@@ -149,6 +149,19 @@ wire        t_eu_feature_reg_wr;
 wire [7:0]  t_eu_feature_reg_data;
 wire [7:0] t_sram_d_out;
 
+// DOWNLOAD MICROCODE -- SPI flash path (validated in cosim against a behavioral
+// flash model below; on hardware these reach the config-flash pins).
+wire        t_eu_flash_cs_wr;
+wire        t_eu_flash_cs;
+wire        t_eu_flash_xfer_wr;
+wire [7:0]  t_eu_flash_tx;
+wire [7:0]  t_flash_rx;
+wire        t_flash_busy;
+wire        t_spi_sck;
+wire        t_spi_cs_n;
+wire        t_spi_mosi;
+wire        t_spi_miso;
+
 
 
   spartan6_pll SPARTAN6PLL
@@ -330,6 +343,12 @@ eu_core               EU_CORE
     .EU_BIU_DATAOUT         (t_eu_biu_dataout),
     .EU_FEATURE_WR          (t_eu_feature_reg_wr),
     .EU_FEATURE_DATA        (t_eu_feature_reg_data),
+    .EU_FLASH_CS_WR         (t_eu_flash_cs_wr),
+    .EU_FLASH_CS            (t_eu_flash_cs),
+    .EU_FLASH_XFER_WR       (t_eu_flash_xfer_wr),
+    .EU_FLASH_TX            (t_eu_flash_tx),
+    .FLASH_RX               (t_flash_rx),
+    .FLASH_BUSY             (t_flash_busy),
     .EU_REGISTER_R3         (t_eu_register_r3),
     .EU_PREFIX_LOCK         (t_eu_prefix_lock),
     .EU_FLAG_I              (t_eu_flag_i),
@@ -351,7 +370,33 @@ eu_core               EU_CORE
     .BIU_FEATURE            (t_biu_feature_reg)
   );
 
+// DOWNLOAD MICROCODE -- in-fabric SPI master (same RTL as on hardware) plus a
+// behavioral flash model so the WRMSR/RDMSR flash path is exercised end-to-end
+// in cosim (JEDEC ID, status, page read). On hardware the spi_* pins go to the
+// dual-purpose config pins instead.
+spi_flash SPI_FLASH
+  (
+    .clk        (core_clk_int),
+    .reset      (t_reset_d4),
+    .cs_set_wr  (t_eu_flash_cs_wr),
+    .cs_val     (t_eu_flash_cs),
+    .xfer_wr    (t_eu_flash_xfer_wr),
+    .tx_data    (t_eu_flash_tx),
+    .rx_data    (t_flash_rx),
+    .busy       (t_flash_busy),
+    .spi_sck    (t_spi_sck),
+    .spi_cs_n   (t_spi_cs_n),
+    .spi_mosi   (t_spi_mosi),
+    .spi_miso   (t_spi_miso)
+  );
 
+spi_flash_model FLASH_MODEL
+  (
+    .sck        (t_spi_sck),
+    .cs_n       (t_spi_cs_n),
+    .mosi       (t_spi_mosi),
+    .miso       (t_spi_miso)
+  );
 
 endmodule
 

@@ -83,6 +83,13 @@ NET "BUF2_OE_n" IOSTANDARD = PCI33_3;
 NET "BUF2_DIR" IOSTANDARD = PCI33_3;
 NET "SSO_n" IOSTANDARD = PCI33_3;
 
+# DOWNLOAD MICROCODE -- SPI config-flash pins (dual-purpose config pins reused
+# as user I/O post-configuration). LVCMOS33 to match the flash supply.
+NET "FLASH_CLK"  IOSTANDARD = LVCMOS33;
+NET "FLASH_CS_N" IOSTANDARD = LVCMOS33;
+NET "FLASH_MOSI" IOSTANDARD = LVCMOS33;
+NET "FLASH_MISO" IOSTANDARD = LVCMOS33;
+
 
 
 
@@ -171,6 +178,12 @@ NET "BUF1_OE_n" LOC = P59;
 NET "BUF2_OE_n" LOC = P21;
 NET "BUF2_DIR" LOC = P16;
 NET "SSO_n" LOC = P12;
+
+# SPI config-flash pins (Spartan-6 dedicated config pins, post-config user I/O).
+NET "FLASH_CLK"  LOC = P70;     # CCLK
+NET "FLASH_CS_N" LOC = P38;     # CSO_B (flash CS#)
+NET "FLASH_MOSI" LOC = P64;     # MOSI  (flash DI)
+NET "FLASH_MISO" LOC = P65;     # DIN   (flash DO)
 
 
 # PlanAhead Generated IO constraints

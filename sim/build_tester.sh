@@ -32,7 +32,7 @@ verilator --cc --exe --build -O3 \
     --Mdir obj_dir_tester \
     -o cosim_tester \
     tb_top.sv icm_cpu_sim.v sim_models.v \
-    "$REPO/rtl/eu.v" "$REPO/rtl/biu_min.v" \
+    "$REPO/rtl/eu.v" "$REPO/rtl/biu_min.v" "$REPO/rtl/spi_flash.v" \
     main.cpp
 
 echo "built: $(pwd)/obj_dir_tester/cosim_tester"

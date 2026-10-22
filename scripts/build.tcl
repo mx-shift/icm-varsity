@@ -33,6 +33,7 @@ xfile add "../rtl/icm_varsity.v"
 xfile add "../rtl/eu.v"
 xfile add "../rtl/biu_min.v"
 xfile add "../rtl/icap_reboot.v"
+xfile add "../rtl/spi_flash.v"
 xfile add "../constraints/icm_varsity.ucf"
 
 # CORE Generator IP. Added as project sources so ISE regenerates the
@@ -52,12 +53,15 @@ project set "Create Binary Configuration File" "false" -process "Generate Progra
 # Map
 project set "Pack I/O Registers/Latches into IOBs" "For Inputs and Outputs" -process "Map"
 project set "Register Duplication" "On" -process "Map"
-# Placer cost table 10 (not the original 2): a cost-table sweep showed table 2
-# misses the 110 MHz CLKFX constraint by ~0.45 ns (34 setup errors) purely from
-# a poor placement seed on the route-dominated microcode-ROM -> ALU -> EU-reg
-# path, while table 10 meets it with ~+0.32 ns margin (achieved 8.770 ns, ~114
-# MHz). No RTL change. If a netlist change reopens timing, re-sweep.
-project set "Starting Placer Cost Table (1-100)" "10" -process "Map"
+# Placer cost table 12 (override with ICM_COST_TABLE): the route-dominated
+# microcode-ROM -> ALU -> EU-reg path sits right at the 110 MHz CLKFX edge, so
+# placement seed matters. A sweep after the DOWNLOAD MICROCODE netlist growth
+# showed the prior table 10 slipped to -0.058 ns while table 12 meets it with
+# +0.476 ns margin (tables 1/33/50 also close: +0.46/+0.14/+0.41; table 20
+# misses at -0.011). No RTL change. If a netlist change reopens timing,
+# re-sweep with `ICM_COST_TABLE=N ICM_IMAGE=recovery bash scripts/build.sh`.
+if { [info exists ::env(ICM_COST_TABLE)] } { set cost_table $::env(ICM_COST_TABLE) } else { set cost_table "12" }
+project set "Starting Placer Cost Table (1-100)" "$cost_table" -process "Map"
 # Synthesis
 project set "Optimization Goal" "Speed" -process "Synthesize - XST"
 

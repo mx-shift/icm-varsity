@@ -24,7 +24,7 @@ verilator --cc --exe --build -O3 --top-module tb_top \
     -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-fatal \
     --Mdir obj_dir_ext -o ext_test \
     tb_top.sv icm_cpu_sim.v sim_models.v \
-    "$REPO/rtl/eu.v" "$REPO/rtl/biu_min.v" \
+    "$REPO/rtl/eu.v" "$REPO/rtl/biu_min.v" "$REPO/rtl/spi_flash.v" \
     ext_test.cpp
 
 fail=0
