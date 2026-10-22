@@ -29,7 +29,8 @@ constraints/  icm_varsity.ucf (pin + timing constraints)
 microcode/    icm_varsity_microcode.txt (source) + ucode_assembler.py (assembler)
 scripts/      build.sh (driver) + build.tcl (ISE xtclsh project-create + flow)
 docs/         multiboot.md (field-update / recovery+update architecture)
-tools/        varsity (DOS control utility), pinshort (JTAG boundary-scan solder-short finder)
+tools/        varsity (DOS control utility), pinshort (JTAG boundary-scan solder-short finder),
+              bootjtag (the MultiBoot boot manager over JTAG)
 build/        created by the build; git-ignored
 ```
 

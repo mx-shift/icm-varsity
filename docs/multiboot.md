@@ -197,14 +197,38 @@ page-program `02`, read `03`, status `05`, JEDEC ID `9F`).
   - `sim/build_probe_test.sh` checks `slot_probe.v` against the flash model
     (sync word present, absent, at an offset, past the 64 bytes, and reads
     that return zeros on the first one, two or three attempts).
+- **On the board** (bench jig, `tools/bootjtag`):
+  with a good slot, JPROGRAM and IPROG with `GENERAL5` = 0 jump to update,
+  which clears `GENERAL5`; `GENERAL5` = 1, 2 or `0xFF` stays in recovery; an
+  erased slot stays (no sync word); a slot with one flipped bit makes recovery
+  jump, the configuration fail and fall back, and recovery stay (`GENERAL5` =
+  1). Readback (`bootjtag.py imgid`) confirmed the running image.
 
 ## Reading the board over JTAG
 
-The design's USER1 data register (`rtl/jtag_dbg.v`) holds the boot manager's
-state and decision, the ICAP values it read and the read cycle they came on,
-the probe's bytes per attempt, and the flash status / JEDEC ID after a failed
-first attempt.
+On the bench jig, no PCjr needed, with `tools/bootjtag` (see its README):
 
-The USER1 register's TCK goes through a BUFG with a period constraint. On
-local routing (8 ns skew across a 1344-flop chain) the shift chain broke hold
-and dropped bits.
+- `bootjtag.py status` reads `STAT`, `BOOTSTS` and `GENERAL1-5`
+  through CFG_IN/CFG_OUT (UG380 Table 6-5) and the design's USER1 diagnostics
+  register (`rtl/jtag_dbg.v`: boot-manager state and decision, the ICAP values
+  it read and the read cycle they came on, the probe's bytes per attempt, and
+  the flash status / JEDEC ID after a failed first attempt). Every config
+  access must end with a DESYNC (`30A1 000D`); without it the next access's
+  sync word is taken as packet data and reads return the `0x2000` NOOP. `STAT`
+  needs a 2-word read (`0x2902`).
+- `GENERAL1-4` show whether the boot manager issued an IPROG since power-on:
+  the bitstreams don't write them and they read 0 after POR (`GENERAL2`
+  0x0300). After an IPROG, `GENERAL4` = `0x0300` and `GENERAL2[7:0]:GENERAL1`
+  hold the target address (`GENERAL2`'s opcode byte does not always read back
+  as written). `BOOTSTS` is not updated after a successful IPROG (UG380).
+- `bootjtag.py jprogram` (reconfigure from flash, like power-on) and
+  `bootjtag.py iprog ADDR --g5 N [--mode]` run boot scenarios. They stay
+  off the configuration port for 6 s afterwards: a CFG_IN access during
+  configuration makes JTAG the configuration source, and one that lands among
+  the boot manager's ICAP packets corrupted a register write.
+- `bootjtag.py imgid BUILD_DIR` identifies the running image by full
+  configuration readback against both `.bit` files. Readback disturbs block
+  RAM (the microcode ROM): power-cycle afterwards.
+- The USER1 register's TCK goes through a BUFG with a period constraint. On
+  local routing (8 ns skew across a 1344-flop chain) the shift chain broke
+  hold and dropped bits.

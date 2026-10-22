@@ -473,7 +473,7 @@ slot_probe
     .tries      (t_probe_tries)
   );
 
-// Boot diagnostics over JTAG USER1
+// Boot diagnostics over JTAG USER1 (bench: tools/bootjtag, status)
 //   [79:0] icap_reboot dbg   [495:80] probe bytes (slot_probe.v `seen`)
 //   [544:496] probe diag   [545] probe done  [546] probe ok  [548:547] attempts
 jtag_dbg

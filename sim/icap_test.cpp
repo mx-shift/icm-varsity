@@ -35,7 +35,7 @@ int main(int argc, char **argv) {
     printf("iprog=%u g1=%04X g2=%04X g3=%04X g4=%04X g5w=%04X mode=%04X reads(g5=%u bootsts=%u) perr=%u busy=%u early=%u g5now=%04X\n",
            t->iprog_count, t->iprog_g1, t->iprog_g2, t->iprog_g3, t->iprog_g4, t->iprog_g5, t->iprog_mode,
            t->reads_g5, t->reads_bootsts, t->protocol_errors, t->busy, t->early, t->cur_g5);
-    if (getenv("DUMP_DBG")) {                      // the USER1 register, in hex
+    if (getenv("DUMP_DBG")) {                      // for tools/bootjtag: bootjtag.py status --hex
         printf("dbg=");
         for (int w = 2; w >= 0; w--) printf(w == 2 ? "%04X" : "%08X", t->dbg[w]);
         printf("\n");
