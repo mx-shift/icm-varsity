@@ -378,6 +378,10 @@ static void flash_sector_erase(unsigned long addr)
 /* UPDATE keeps the decompressed image (341 KB) in memory when it can -- the
    accelerator gives the PCjr 640 KB -- so the floppy is read only once. A
    huge pointer lets one farmalloc block span more than 64 KB. */
+/* The small model otherwise gives the near heap all of the 64 KB data
+   segment that the program doesn't use. Only stdio's buffers live there;
+   capping it leaves about 40 KB more far heap for those buffers. */
+unsigned _heaplen = 8192;
 #define VUP_HAVE_BUF
 static unsigned char huge *vup_big;
 static int vup_buf_alloc(unsigned long n)
@@ -807,7 +811,7 @@ static int cmd_update(int argc, char *argv[])
 {
     const char *path = "UPDATE.VUP";
     int i, assume_yes = 0, rc;
-    unsigned long t0, t1, t2;
+    unsigned long t0, t1, t2, mem_kb;
     vup_hdr h;
     char a[8];
 
@@ -825,6 +829,7 @@ static int cmd_update(int argc, char *argv[])
     say("Update file %s\n", path);
     vup_progress = upd_progress;
     upd_last = -1;
+    mem_kb = farcoreleft() / 1024;   /* for the message if the image doesn't fit */
     t0 = upd_t_read = upd_t_dec = ticks();
     rc = vup_check(path, &h);
     t1 = ticks();
@@ -842,13 +847,15 @@ static int cmd_update(int argc, char *argv[])
         say_secs("decompress+check took", upd_t_dec, t1);
     }
     else say_secs("check took", t0, t1);
-    say("  %s\n", vup_buffered ? "image held in memory (no more floppy reads)" :
-                      vup_ram_bad  ? "WARNING: the copy in memory did not read back correctly "
-                                     "(RAM fault?) -- decompressing again while writing" :
-                      vup_inmem    ? "not enough memory for the image: decompressing again "
-                                     "while writing" :
-                                     "not enough memory (JRCONFIG.SYS loaded?): the file is "
-                                     "read again while writing");
+    if (vup_buffered)
+        say("  image held in memory (no more floppy reads)\n");
+    else if (vup_ram_bad)
+        say("  WARNING: the copy in memory did not read back correctly (RAM fault?) -- "
+            "decompressing again while writing\n");
+    else
+        say("  not enough memory for the image (%lu KB free, %lu KB needed%s): %s\n",
+            mem_kb, (h.len + 1023) / 1024, mem_kb < 128 ? "; JRCONFIG.SYS loaded?" : "",
+            vup_inmem ? "decompressing again while writing" : "the file is read again while writing");
 
     if (!assume_yes &&
         !yes("Write it to the update slot? (the recovery image is not touched)")) {

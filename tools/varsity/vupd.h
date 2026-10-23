@@ -295,13 +295,16 @@ static int vup_check(const char *path, vup_hdr *h)
     vup_ram_bad = 0;
     vup_inmem = 0;
     if (rc) return rc;
+    /* The image buffer first: holding the image is what saves the later
+       floppy reads. The compressed copy only speeds up this one read of the
+       file, so it gets whatever memory is left. */
+#ifdef VUP_HAVE_BUF
+    keep = vup_buf_alloc(h->len);
+#endif
 #ifdef VUP_HAVE_FILEBUF
     if (vup_progress) vup_progress('R', 0, h->clen);
     vup_inlen = vup_file_load(f, h->clen, vup_progress);
     vup_inmem = vup_inlen != 0;
-#endif
-#ifdef VUP_HAVE_BUF
-    keep = vup_buf_alloc(h->len);
 #endif
     vup_crc_init();
     if (vup_progress) vup_progress('C', 0, h->len);

@@ -88,6 +88,11 @@ static unsigned flash_xfer(unsigned b)
     return out;
 }
 
+/* Free memory for the two buffers together (-1: no limit). check() frees
+   both before each vup_check, so each check starts with all of it. */
+static long mem_free = -1;
+static unsigned long used_buf, used_z;
+
 #define VUP_HAVE_BUF
 static unsigned char *hostbuf;
 static int use_buf;
@@ -95,7 +100,9 @@ static unsigned long buf_reads_from_file;
 static int vup_buf_alloc(unsigned long n)
 {
     free(hostbuf);
-    hostbuf = use_buf ? malloc(n) : 0;
+    used_buf = 0;
+    hostbuf = use_buf && (mem_free < 0 || used_z + n <= (unsigned long) mem_free) ? malloc(n) : 0;
+    if (hostbuf) used_buf = n;
     return hostbuf != 0;
 }
 static long ram_fault = -1;         /* index whose stored byte gets corrupted */
@@ -114,8 +121,10 @@ static unsigned long vup_file_load(FILE *f, unsigned long n,
 {
     unsigned long got;
     free(hostz);
-    hostz = use_filebuf ? malloc(n ? n : 1) : 0;
+    used_z = 0;
+    hostz = use_filebuf && (mem_free < 0 || used_buf + n <= (unsigned long) mem_free) ? malloc(n ? n : 1) : 0;
     if (!hostz) return 0;
+    used_z = n;
     got = (unsigned long) fread(hostz, 1, n, f);
     if (prog) prog('R', got, n);
     return got;
@@ -123,6 +132,13 @@ static unsigned long vup_file_load(FILE *f, unsigned long n,
 static void vup_file_read(unsigned long off, unsigned char *b, unsigned n) { memcpy(b, hostz + off, n); }
 
 #include "vupd.h"
+
+static int check(const char *path, vup_hdr *h)
+{
+    free(hostbuf); hostbuf = 0; used_buf = 0;
+    free(hostz); hostz = 0; used_z = 0;
+    return vup_check(path, h);
+}
 
 static int failures;
 #define CHECK(c, ...) do { if (!(c)) { failures++; printf("FAIL: " __VA_ARGS__); printf("\n"); } \
@@ -179,6 +195,20 @@ int main(int argc, char **argv)
     use_buf = 0; use_filebuf = 0;
     printf("\n--- no buffers: streamed from the file on every pass ---\n");
     rc |= run_all(argc, argv);
+    if (argc >= 3) {
+        /* Room for the image but not for the image and the file: the image
+           must get the memory, and the file is read only once. */
+        vup_hdr h;
+        FILE *f;
+        if (vup_open(argv[1], &h, &f) == VUP_OK) {
+            fclose(f);
+            mem_free = (long)(h.len + h.clen / 2);
+            use_buf = 1; use_filebuf = 1;
+            printf("\n--- %ld bytes free: the image fits, not with the file ---\n", mem_free);
+            rc |= run_all(argc, argv);
+            mem_free = -1;
+        }
+    }
     return rc;
 }
 
@@ -199,7 +229,7 @@ static int run_all(int argc, char **argv)
 
     /* 1. clean update */
     fresh_flash();
-    rc = vup_check(argv[1], &h);
+    rc = check(argv[1], &h);
     CHECK(rc == VUP_OK, "check passes (%s), %lu bytes, label '%s'", vup_strerror(rc), h.len, h.label);
     CHECK(h.len == n, "header length == update.bit data length (%lu)", n);
     CHECK(vup_buffered == use_buf, "image %s", use_buf ? "held in memory" : "streamed from the file");
@@ -220,7 +250,7 @@ static int run_all(int argc, char **argv)
     while ((c = fgetc(in)) != EOF) { if (pos++ == 40000) c ^= 0x10; fputc(c, out); }
     fclose(in); fclose(out);
     fresh_flash();
-    rc = vup_check(bad, &h);
+    rc = check(bad, &h);
     CHECK(rc == VUP_E_CRC || rc == VUP_E_TRUNC, "damaged file rejected (%s)", vup_strerror(rc));
     CHECK(erases == 0 && programs == 0, "nothing erased or programmed for a damaged file");
 
@@ -229,7 +259,7 @@ static int run_all(int argc, char **argv)
     pos = 0;
     while ((c = fgetc(in)) != EOF && pos++ < 50000) fputc(c, out);
     fclose(in); fclose(out);
-    rc = vup_check(bad, &h);
+    rc = check(bad, &h);
     CHECK(rc == VUP_E_TRUNC, "truncated file rejected (%s)", vup_strerror(rc));
 
     /* 4. wrong slot address in the header */
@@ -237,19 +267,19 @@ static int run_all(int argc, char **argv)
     pos = 0;
     while ((c = fgetc(in)) != EOF) { if (pos == 6) c = 0x00; pos++; fputc(c, out); }   /* addr -> 0x000000 */
     fclose(in); fclose(out);
-    rc = vup_check(bad, &h);
+    rc = check(bad, &h);
     CHECK(rc == VUP_E_HEADER, "header pointing at the recovery slot rejected (%s)", vup_strerror(rc));
 
     /* 5. protected flash: refused before erasing */
     fresh_flash(); bp = 1;
-    rc = vup_check(argv[1], &h);
+    rc = check(argv[1], &h);
     rc = vup_write(argv[1], &h);
     CHECK(rc == VUP_E_PROTECT && erases == 0, "block-protected flash refused (%s)", vup_strerror(rc));
 
     /* 6. a stuck bit in the flash: verify catches it */
     fresh_flash(); stuck_bit_addr_set = 1; stuck_addr = VUP_SLOT + 12345;
     if (want[12345] & 1) stuck_addr = VUP_SLOT + 12346;
-    rc = vup_check(argv[1], &h);
+    rc = check(argv[1], &h);
     rc = vup_write(argv[1], &h);
     CHECK(rc == VUP_E_VERIFY && vup_bad_addr == stuck_addr, "stuck bit caught by verify at 0x%06lX (%s)",
           vup_bad_addr, vup_strerror(rc));
@@ -257,7 +287,7 @@ static int run_all(int argc, char **argv)
     /* 7. a RAM fault in the in-memory copy: detected, falls back to streaming */
     if (use_buf) {
         fresh_flash(); ram_fault = 200000;
-        rc = vup_check(argv[1], &h);
+        rc = check(argv[1], &h);
         CHECK(rc == VUP_OK && !vup_buffered && vup_ram_bad, "RAM fault in the buffer detected, falls back to streaming");
         rc = vup_write(argv[1], &h);
         CHECK(rc == VUP_OK && memcmp(fl + VUP_SLOT, want, n) == 0, "and the streamed write is still correct");
@@ -272,7 +302,7 @@ static int run_all(int argc, char **argv)
             unsigned long j;
             int sync = 0;
             fresh_flash(); power_cut_after = cuts[k];
-            rc = vup_check(argv[1], &h);
+            rc = check(argv[1], &h);
             rc = vup_write(argv[1], &h);
             for (j = 0; j + 3 < 64; j++)
                 if (fl[VUP_SLOT + j] == 0xAA && fl[VUP_SLOT + j + 1] == 0x99 &&
@@ -281,7 +311,7 @@ static int run_all(int argc, char **argv)
         }
         power_cut_after = -1;
         fresh_flash();
-        rc = vup_check(argv[1], &h);
+        rc = check(argv[1], &h);
         rc = vup_write(argv[1], &h);
         CHECK(rc == VUP_OK && fl[VUP_SLOT + 0x10] == 0xAA && memcmp(fl + VUP_SLOT, want, n) == 0,
               "uninterrupted update: sync word committed, slot == image");
