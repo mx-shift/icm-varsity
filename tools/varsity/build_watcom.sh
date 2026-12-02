@@ -27,6 +27,7 @@ case "$(uname -m)" in
 esac
 export PATH="$BIN:$PATH" INCLUDE="$WATCOM/h"
 
+mkdir -p "${TMPDIR:-$HOME/.cache}"
 WORK="$(mktemp -d "${TMPDIR:-$HOME/.cache}/varsity-owc.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 cp "$HERE/varsity.c" "$HERE"/*.h "$WORK/"
