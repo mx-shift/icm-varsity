@@ -83,8 +83,8 @@ The DOS tool and the gateware are versioned separately:
 * **`tool-v*`** tags (e.g. `tool-v1.0`) release `VARSITY.EXE`. CI builds it
   and publishes the release; nothing else to do.
 * **`fpga-v*`** tags (e.g. `fpga-v2`) release the gateware. The CPUID version
-  stamp comes from `git describe --match 'fpga-v*'`, so build the tag itself
-  on the ISE VM. Pushing the tag makes a *draft* release with the assembled
+  stamp comes from `git describe --match 'fpga-v*'` with the `fpga-` dropped
+  (`fpga-v2` reports `v2`), so build the tag itself on the ISE VM. Pushing the tag makes a *draft* release with the assembled
   microcode; then, with the VM's `build/` copied back, attach the bitstreams
   (plus `UPDATE.VUP`, made from `update.bit`) and publish:
 

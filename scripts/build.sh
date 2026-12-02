@@ -18,7 +18,8 @@
 #   ISE_SETTINGS  path to ISE settings64.sh (default below)
 #   PYTHON        python interpreter for the assembler (default: python)
 #   ICM_IMAGE     recovery | update — build only that one (skip the .mcs merge)
-#   ICM_VERSION   CPUID version string (default: git describe of the build tree)
+#   ICM_VERSION   CPUID version string (default: git describe of the build tree,
+#                 fpga-v* tags only, "fpga-" dropped: fpga-v2 -> v2)
 #######################################################################
 set -eo pipefail
 
@@ -51,6 +52,7 @@ echo "==> Assembling microcode ($("$PYTHON" --version 2>&1)) ..."
 
 # (cwd is $REPO; avoid `git -C`, unsupported by the VM's git 1.7.1)
 GIT_VERSION="${ICM_VERSION:-$(git describe --tags --match 'fpga-v*' --dirty --always 2>/dev/null || echo unknown)}"
+GIT_VERSION="${GIT_VERSION#fpga-}"      # tag fpga-vN reports as vN
 "$PYTHON" scripts/gen_cpuid_data.py "$GIT_VERSION" rtl/eu_cpuid_data.vh
 echo "==> CPUID version stamp: $GIT_VERSION"
 

@@ -9,7 +9,8 @@
 # (scripts/build.sh) and copying its build/ directory back. BUILD_DIR
 # (default: build) must hold icm_varsity.mcs, icm_varsity.bin, recovery.bit
 # and update.bit, plus build.log for the version check: the CPUID version
-# stamped into the bitstreams must be exactly the tag (a clean build of it).
+# stamped into the bitstreams must be exactly the tag's vN (fpga-vN reports
+# as vN), i.e. a clean build of the tag.
 # ALLOW_VERSION_MISMATCH=1 skips that check.
 #
 # Makes UPDATE.VUP (vupack.py, cross-checked against the merged image) and
@@ -37,11 +38,12 @@ for f in $FILES; do
 done
 
 STAMP="$(sed -n 's/^==> CPUID version stamp: //p' "$B/build.log" 2>/dev/null | tr -d '\r' | head -1)"
-if [ "$STAMP" != "$TAG" ]; then
+WANT="${TAG#fpga-}"
+if [ "$STAMP" != "$WANT" ]; then
     if [ "${ALLOW_VERSION_MISMATCH:-}" = 1 ]; then
-        echo "WARNING: bitstreams are stamped '${STAMP:-?}', not '$TAG' (ALLOW_VERSION_MISMATCH=1)" >&2
+        echo "WARNING: bitstreams are stamped '${STAMP:-?}', not '$WANT' (ALLOW_VERSION_MISMATCH=1)" >&2
     else
-        echo "ERROR: bitstreams are stamped '${STAMP:-?}' (build.log), not '$TAG':" >&2
+        echo "ERROR: bitstreams are stamped '${STAMP:-?}' (build.log), not '$WANT':" >&2
         echo "       build the tag itself, clean, on the ISE VM (or ALLOW_VERSION_MISMATCH=1)" >&2
         exit 1
     fi

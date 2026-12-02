@@ -6,6 +6,9 @@ max-leaf -- from a version string (typically `git describe --tags --dirty
 
     gen_cpuid_data.py "<version>" <output.vh>
 
+Gateware tags are fpga-vN; the version reports just the vN part (a leading
+"fpga-" is dropped: fpga-v2-3-gabc1234 -> v2-3-gabc1234).
+
 The version string is packed into CPUID leaves 5..8 (8 bytes each, 32 bytes
 max, low byte first per register, NUL-padded).  Compatible with Python 2.6+
 (the ISE 14.7 / CentOS 6 build VM) and Python 3.
@@ -18,6 +21,8 @@ import sys
 
 def main():
     version = sys.argv[1] if len(sys.argv) > 1 else "unknown"
+    if version.startswith("fpga-"):
+        version = version[len("fpga-"):]
     out_path = sys.argv[2] if len(sys.argv) > 2 else "eu_cpuid_data.vh"
 
     raw = version.encode("ascii", "replace")[:32]
