@@ -1,0 +1,60 @@
+# Everything that can be checked without ISE 14.7 or hardware: the microcode
+# assembles, the Python tools and the update path pass their self-tests, the
+# Verilator simulations pass, and VARSITY.EXE builds (OpenWatcom).
+# The bitstreams need ISE on the CentOS 6 build VM -- see README.md.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  tools:
+    name: Microcode and host tools
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble microcode
+        run: |
+          mkdir -p build
+          python3 microcode/ucode_assembler.py assemble microcode/icm_varsity_microcode.txt \
+            --coe build/icm_varsity_microcode.coe --mem build/icm_varsity_microcode.mem
+      - name: bootjtag self-test
+        run: python3 tools/bootjtag/test_bootjtag.py
+      - name: pinshort self-test
+        run: python3 tools/pinshort/test_pinshort.py
+      - name: VARSITY UPDATE host test (vupack + vupd.h vs. flash model)
+        run: bash tools/varsity/test_host.sh
+
+  sim:
+    name: Verilator simulations
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # git describe for the CPUID version stamp
+      - name: Install Verilator
+        run: sudo apt-get update && sudo apt-get install -y verilator
+      - name: Run simulation tests
+        run: bash sim/run_tests.sh
+
+  dos:
+    name: VARSITY.EXE (OpenWatcom)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: open-watcom/setup-watcom@v0
+        with:
+          version: "2.0"
+      - name: Build
+        run: bash tools/varsity/build_watcom.sh "$PWD/VARSITY.EXE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VARSITY.EXE
+          path: VARSITY.EXE

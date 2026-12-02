@@ -1,0 +1,41 @@
+# fpga-v* tags release the gateware. The bitstreams need ISE 14.7 (CentOS 6
+# build VM), which GitHub's runners can't run, so this creates a DRAFT release
+# with the assembled microcode; scripts/release_fpga.sh then attaches the ISE
+# build's outputs (.mcs/.bin/.bit + UPDATE.VUP) and publishes it.
+name: Release gateware
+
+on:
+  push:
+    tags: ["fpga-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: ci
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble microcode
+        run: |
+          mkdir -p dist
+          python3 microcode/ucode_assembler.py assemble microcode/icm_varsity_microcode.txt \
+            --coe dist/icm_varsity_microcode.coe --mem dist/icm_varsity_microcode.mem
+      - name: Create draft release (or add to the one release_fpga.sh made)
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber dist/*
+          else
+            gh release create "$TAG" --verify-tag --draft --title "Gateware ${TAG#fpga-}" \
+              --notes "ICM Varsity gateware \`$TAG\`. Draft until the ISE build outputs are attached with \`scripts/release_fpga.sh $TAG build\`." \
+              dist/*
+          fi

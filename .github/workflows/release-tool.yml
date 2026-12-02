@@ -1,0 +1,40 @@
+# tool-v* tags release the DOS utility: VARSITY.EXE (built here with
+# OpenWatcom) plus its README as VARSITY.TXT, loose and as a zip.
+name: Release VARSITY.EXE
+
+on:
+  push:
+    tags: ["tool-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: ci
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: open-watcom/setup-watcom@v0
+        with:
+          version: "2.0"
+      - name: Build and package
+        run: |
+          mkdir -p dist
+          bash tools/varsity/build_watcom.sh "$PWD/dist/VARSITY.EXE"
+          iconv -f UTF-8 -t ASCII//TRANSLIT tools/varsity/README.md | sed 's/$/\r/' > dist/VARSITY.TXT
+          (cd dist && zip -9 "varsity-${TAG#tool-}.zip" VARSITY.EXE VARSITY.TXT)
+          (cd dist && sha256sum VARSITY.EXE "varsity-${TAG#tool-}.zip" > SHA256SUMS)
+      - name: Create release
+        run: |
+          gh release create "$TAG" --verify-tag --title "VARSITY.EXE ${TAG#tool-}" \
+            --notes "DOS control utility for the ICM Varsity, built from \`$TAG\` with OpenWatcom 2.0 (small model, 8088 code). See VARSITY.TXT for usage." \
+            dist/VARSITY.EXE dist/VARSITY.TXT dist/varsity-*.zip dist/SHA256SUMS

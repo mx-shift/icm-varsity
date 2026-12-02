@@ -27,7 +27,8 @@ rtl/          Verilog: icm_varsity.v (top), eu.v (execution unit), biu_min.v (bu
 ipcore/       CORE Generator IP definitions: EU4Kx32.xco (microcode ROM), spartan6_pll.xco (clock)
 constraints/  icm_varsity.ucf (pin + timing constraints)
 microcode/    icm_varsity_microcode.txt (source) + ucode_assembler.py (assembler)
-scripts/      build.sh (driver) + build.tcl (ISE xtclsh project-create + flow)
+scripts/      build.sh (driver) + build.tcl (ISE xtclsh project-create + flow),
+              release_fpga.sh (attach the ISE outputs to an fpga-v* release)
 docs/         multiboot.md (field-update / recovery+update architecture)
 tools/        varsity (DOS control utility), pinshort (JTAG boundary-scan solder-short finder),
               bootjtag (the MultiBoot boot manager over JTAG)
@@ -66,8 +67,32 @@ On any machine with Python 3 you can confirm the microcode source is intact:
 
 ```sh
 python3 microcode/ucode_assembler.py assemble \
-    microcode/icm_varsity_microcode.txt --coe /tmp/out.coe
+    microcode/icm_varsity_microcode.txt --coe build/out.coe
 ```
+
+## CI and releases
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull
+request: assembles the microcode, runs the `bootjtag`/`pinshort` self-tests and
+the `VARSITY UPDATE` host test (`tools/varsity/test_host.sh`), the Verilator
+simulations (`sim/run_tests.sh`), and builds `VARSITY.EXE` with OpenWatcom.
+The bitstreams need ISE, which can't run there.
+
+The DOS tool and the gateware are versioned separately:
+
+* **`tool-v*`** tags (e.g. `tool-v1.0`) release `VARSITY.EXE`. CI builds it
+  and publishes the release; nothing else to do.
+* **`fpga-v*`** tags (e.g. `fpga-v2`) release the gateware. The CPUID version
+  stamp comes from `git describe --match 'fpga-v*'`, so build the tag itself
+  on the ISE VM. Pushing the tag makes a *draft* release with the assembled
+  microcode; then, with the VM's `build/` copied back, attach the bitstreams
+  (plus `UPDATE.VUP`, made from `update.bit`) and publish:
+
+  ```sh
+  git tag fpga-v2 && git push origin fpga-v2
+  # ... bash scripts/build.sh on the ISE VM at fpga-v2, copy build/ back ...
+  bash scripts/release_fpga.sh fpga-v2 build
+  ```
 
 ## Target configuration
 

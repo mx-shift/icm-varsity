@@ -50,7 +50,7 @@ echo "==> Assembling microcode ($("$PYTHON" --version 2>&1)) ..."
     microcode/icm_varsity_microcode.txt --coe "$OUT/icm_varsity_microcode.coe"
 
 # (cwd is $REPO; avoid `git -C`, unsupported by the VM's git 1.7.1)
-GIT_VERSION="${ICM_VERSION:-$(git describe --tags --dirty --always 2>/dev/null || echo unknown)}"
+GIT_VERSION="${ICM_VERSION:-$(git describe --tags --match 'fpga-v*' --dirty --always 2>/dev/null || echo unknown)}"
 "$PYTHON" scripts/gen_cpuid_data.py "$GIT_VERSION" rtl/eu_cpuid_data.vh
 echo "==> CPUID version stamp: $GIT_VERSION"
 

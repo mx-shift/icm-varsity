@@ -67,8 +67,9 @@ Put `VARSITY FAST ON` in `AUTOEXEC.BAT`, or run it by hand.
 
 `VARSITY VER` issues `CPUID` (`0F A2`), checks the `SeeICM` vendor signature,
 and prints the model name, the build-stamped git version and which flash image
-is running. CPUID uses Turbo C's `__emit__(0x0F, 0xA2)` + pseudo-registers (no
-TASM needed).
+is running. CPUID, RDMSR and WRMSR are emitted as raw bytes (`#pragma aux`
+under OpenWatcom, `__emit__` + pseudo-registers under Turbo C), so no
+assembler that knows them is needed.
 
 The prefix probe, the OR-mode enable and the restore are checked against the
 CPU core in `sim/build_ext_test.sh`, from every starting state of the prefix
@@ -82,16 +83,32 @@ and fast bits.
 
 ## Building
 
-Turbo C++ 3.0, small model, in a DOS environment with Turbo C on the path:
+Released `VARSITY.EXE`s are built by CI with **OpenWatcom 2.0** (open source,
+cross-compiles on Linux): small model, 8086 instructions only.
+
+```
+WATCOM=/path/to/openwatcom bash tools/varsity/build_watcom.sh
+```
+
+`WATCOM` is the OpenWatcom directory (the one holding `h/` and `binl64/`;
+e.g. `ow-snapshot.tar.xz` from the open-watcom-v2 GitHub releases, unpacked).
+The flags are `wcl -bt=dos -ms -0 -os -s -wx`.
+
+The same source also builds with **Turbo C++ 3.0**, small model, in a DOS
+environment with Turbo C on the path:
 
 ```
 tcc -ms varsity.c        (or run BUILD.BAT)
 ```
 
-On a modern host, `build_dos.sh` runs the same compile under DOSBox-X and
-copies `VARSITY.EXE` back: `TC_DIR=/path/to/TC bash tools/varsity/build_dos.sh`,
+On a modern host, `build_dos.sh` runs that compile under DOSBox-X and copies
+`VARSITY.EXE` back: `TC_DIR=/path/to/TC bash tools/varsity/build_dos.sh`,
 with `TC_DIR` the Turbo C++ 3.0 directory holding `BIN/TCC.EXE`.
 `VARSITY.EXE`/`*.OBJ` are git-ignored; rebuild from source.
+
+`test_host.sh` runs the update path on the host: it packs an update `.bit`
+(a synthetic one by default, or the one given) with `vupack.py` and runs
+`test_vupd.c` (`vupd.h` against a W25Q128 model).
 
 ## Field update: `VARSITY UPDATE`
 

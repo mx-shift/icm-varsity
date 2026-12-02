@@ -100,3 +100,4 @@ rtl/eu_cpuid_data.vh
 
 # Python bytecode
 __pycache__/
+sim/cpuid.log
