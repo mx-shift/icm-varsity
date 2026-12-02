@@ -41,7 +41,9 @@
  *   VARSITY SET NN          write raw feature byte NN (hex, 0xFFFF0 snoop)
  *   VARSITY ? | HELP        show help
  *
- * Build (Turbo C++ 3.0, small model):  tcc -ms varsity.c
+ * Build, small model, 8086 code -- either compiler:
+ *   OpenWatcom 2.0:   wcl -q -bt=dos -ms -0 -os -fe=VARSITY.EXE varsity.c
+ *   Turbo C++ 3.0:    tcc -ms varsity.c
  *
  * Copyright (c) 2026 Interim Computer Museum.
  * SPDX-License-Identifier: MIT
@@ -50,8 +52,13 @@
 #include <stdio.h>
 #include <dos.h>
 #include <conio.h>
+#include <io.h>
+#ifdef __WATCOMC__
+#include <i86.h>
+#else
 #include <alloc.h>
 #include <mem.h>
+#endif
 #include <string.h>
 #include <ctype.h>
 #include <stdarg.h>
@@ -221,6 +228,62 @@ static void apply(unsigned char val)
     say("]\n");
 }
 
+/* The 0F instructions and the prefix probe are machine code: an 8088
+   assembler knows none of CPUID / RDMSR / WRMSR. OpenWatcom takes the bytes
+   as #pragma aux inline functions (registers in and out declared, so the
+   compiler keeps nothing live across them); Turbo C as __emit__ with
+   pseudo-registers. Both emit the same bytes. */
+#ifdef __WATCOMC__
+
+/* CPUID (0F A2): AX selects the leaf, results come back in AX:BX:CX:DX.
+   Requires the extension-prefix feature bit to be enabled first -- on a
+   machine WITHOUT the accelerator, 0F is POP CS and this corrupts CS. */
+static void cpuid_regs(unsigned leaf, unsigned *r);
+#pragma aux cpuid_regs = \
+    0x0F 0xA2           /* CPUID */ \
+    "mov [di],ax" "mov [di+2],bx" "mov [di+4],cx" "mov [di+6],dx" \
+    parm [ax] [di] modify exact [ax bx cx dx];
+
+static void cpuid(unsigned leaf, unsigned *pa, unsigned *pb, unsigned *pc, unsigned *pd)
+{
+    unsigned r[4];
+    cpuid_regs(leaf, r);
+    *pa = r[0]; *pb = r[1]; *pc = r[2]; *pd = r[3];
+}
+
+/* RDMSR (0F 32): CX selects the MSR, result returns in DX:AX. Index 0 is the
+   feature register (low byte in AL). Like CPUID, requires the extension
+   prefix -- on stock hardware 0F is POP CS, which corrupts CS. */
+static unsigned long rdmsr(unsigned index);
+#pragma aux rdmsr = 0x0F 0x32 parm [cx] value [dx ax] modify exact [ax dx];
+
+/* Is the extension prefix on?  See the Turbo C version below for how the
+   probe works; these are the same bytes. */
+static unsigned prefix_probe(void);
+#pragma aux prefix_probe = \
+    0x57                /* push di        */ \
+    0x89 0xE7           /* mov  di, sp    */ \
+    0xB8 0xFF 0xFF      /* mov  ax, FFFFh */ \
+    0x89 0xC2           /* mov  dx, ax    */ \
+    0x31 0xC9           /* xor  cx, cx    */ \
+    0x0E                /* push cs        */ \
+    0x0F 0x32 0xF8      /* RDMSR;CLC  |  POP CS;XOR BH,AL */ \
+    0x89 0xFC           /* mov  sp, di    */ \
+    0x5F                /* pop  di        */ \
+    value [ax] modify exact [ax bx cx dx];
+
+static int prefix_on(void)
+{
+    return prefix_probe() != 0xFFFFu;
+}
+
+/* WRMSR (0F 30): write DX:AX to the MSR selected by CX. Index 0 = the
+   feature register (low byte of AX). Same prefix hazard as RDMSR. */
+static void wrmsr(unsigned index, unsigned long value);
+#pragma aux wrmsr = 0x0F 0x30 parm [cx] [dx ax] modify exact [];
+
+#else /* Turbo C */
+
 /* CPUID (0F A2): AX selects the leaf, results come back in AX:BX:CX:DX.
    Requires the extension-prefix feature bit to be enabled first -- on a
    machine WITHOUT the accelerator, 0F is POP CS and this corrupts CS. */
@@ -279,6 +342,8 @@ static void wrmsr(unsigned index, unsigned long value)
     _CX = index;
     __emit__(0x0F, 0x30);              /* WRMSR */
 }
+
+#endif
 
 /* ---- the extension prefix, for one command --------------------------------
    ext_begin() turns the prefix on (if it is off) with an OR-mode write to
@@ -375,39 +440,130 @@ static void flash_sector_erase(unsigned long addr)
     flash_wait_wip();
 }
 
-/* UPDATE keeps the decompressed image (341 KB) in memory when it can -- the
-   accelerator gives the PCjr 640 KB -- so the floppy is read only once. A
-   huge pointer lets one farmalloc block span more than 64 KB. */
+/* ---- memory blocks bigger than 64 KB ------------------------------------
+   UPDATE keeps the decompressed image (341 KB) in memory when it can -- the
+   accelerator gives the PCjr 640 KB -- so the floppy is read only once, and
+   it reads the compressed file into memory up front. A block is a far
+   pointer to its start; big_at() addresses byte i of it as a normalized far
+   pointer (offset < 16), so a copy of up to 64 KB - 16 from there never
+   crosses its segment. */
+#ifdef __WATCOMC__
+/* DOS memory straight from DOS: the OpenWatcom startup hands back what the
+   program does not use. */
+static void far *big_alloc(unsigned long n)
+{
+    unsigned seg;
+    if (n == 0 || n > 0x9FFF0UL) return 0;
+    if (_dos_allocmem((unsigned)((n + 15) >> 4), &seg) != 0) return 0;
+    return MK_FP(seg, 0);
+}
+static void big_free(void far *p) { _dos_freemem(FP_SEG(p)); }
+static unsigned long big_left(void)
+{
+    unsigned seg = 0;
+    _dos_allocmem(0xFFFFu, &seg);          /* fails; seg = largest free block */
+    return (unsigned long) seg << 4;
+}
+#else
 /* The small model otherwise gives the near heap all of the 64 KB data
    segment that the program doesn't use. Only stdio's buffers live there;
    capping it leaves about 40 KB more far heap for those buffers. */
 unsigned _heaplen = 8192;
+#define big_alloc(n) farmalloc(n)
+#define big_free(p)  farfree(p)
+#define big_left()   farcoreleft()
+#endif
+
+static unsigned char far *big_at(void far *base, unsigned long i)
+{
+    i += ((unsigned long) FP_SEG(base) << 4) + FP_OFF(base);
+    return (unsigned char far *) MK_FP((unsigned)(i >> 4), (unsigned) i & 15u);
+}
+
+/* Copy between a big block and a near buffer (n bytes, n < 64 KB - 16). */
+static void big_put(void far *base, unsigned long i, const unsigned char *b, unsigned n)
+{
+    unsigned char far *d = big_at(base, i);
+    movedata(FP_SEG((void far *) b), FP_OFF((void far *) b), FP_SEG(d), FP_OFF(d), n);
+}
+static void big_get(void far *base, unsigned long i, unsigned char *b, unsigned n)
+{
+    unsigned char far *s = big_at(base, i);
+    movedata(FP_SEG(s), FP_OFF(s), FP_SEG((void far *) b), FP_OFF((void far *) b), n);
+}
+
 #define VUP_HAVE_BUF
-static unsigned char huge *vup_big;
+static void far *vup_big;
 static int vup_buf_alloc(unsigned long n)
 {
-    vup_big = (unsigned char huge *) farmalloc(n);
+    vup_big = big_alloc(n);
     return vup_big != 0;
 }
-/* Page-sized copies: the huge pointer is normalized once per block (offset
-   < 16), so a block of <= 256 bytes never crosses its segment. */
 static void vup_buf_write(unsigned long i, const unsigned char *b, unsigned n)
 {
-    unsigned char far *d = (unsigned char far *)(vup_big + i);
-    movedata(_DS, (unsigned) b, FP_SEG(d), FP_OFF(d), n);
+    big_put(vup_big, i, b, n);
 }
 static void vup_buf_read(unsigned long i, unsigned char *b, unsigned n)
 {
-    unsigned char far *s = (unsigned char far *)(vup_big + i);
-    movedata(FP_SEG(s), FP_OFF(s), _DS, (unsigned) b, n);
+    big_get(vup_big, i, b, n);
 }
 
 /* The two page loops of UPDATE as machine code: per byte, one WRMSR to shift
    it and an RDMSR busy poll, ~10 instructions instead of three C calls. The
    loops keep CX = 3 (flash byte MSR) across WRMSR/RDMSR, which leave CX alone.
-   Checked byte for byte against the core in sim/build_spiloop_test.sh. SI is
-   saved by hand: Turbo C expects it preserved. */
+   Checked byte for byte against the core in sim/build_spiloop_test.sh. */
 #define VUP_HAVE_BLOCK
+#ifdef __WATCOMC__
+
+static void flash_tx_loop(const unsigned char *buf, unsigned n);
+#pragma aux flash_tx_loop = \
+    0xFC                /*      cld                     */ \
+    0xAC                /* top: lodsb                   */ \
+    0x32 0xE4           /*      xor  ah,ah              */ \
+    0x31 0xD2           /*      xor  dx,dx              */ \
+    0xB9 0x03 0x00      /*      mov  cx,3               */ \
+    0x0F 0x30           /*      WRMSR: shift AL         */ \
+    0x0F 0x32           /* poll: RDMSR                  */ \
+    0xF6 0xC4 0x80      /*      test ah,80h (busy)      */ \
+    0x75 0xF9           /*      jnz  poll               */ \
+    0x4B                /*      dec  bx                 */ \
+    0x75 0xEC           /*      jnz  top                */ \
+    parm [si] [bx] modify exact [ax bx cx dx si];
+
+/* Returns DX = bytes left (BX at exit), AX = last byte read in AL. */
+static unsigned long flash_rx_loop(const unsigned char *buf, unsigned n);
+#pragma aux flash_rx_loop = \
+    0x31 0xC0           /* top: xor  ax,ax              */ \
+    0x31 0xD2           /*      xor  dx,dx              */ \
+    0xB9 0x03 0x00      /*      mov  cx,3               */ \
+    0x0F 0x30           /*      WRMSR: shift 00         */ \
+    0x0F 0x32           /* poll: RDMSR                  */ \
+    0xF6 0xC4 0x80      /*      test ah,80h (busy)      */ \
+    0x75 0xF9           /*      jnz  poll               */ \
+    0x3A 0x04           /*      cmp  al,[si]            */ \
+    0x75 0x04           /*      jne  done               */ \
+    0x46                /*      inc  si                 */ \
+    0x4B                /*      dec  bx                 */ \
+    0x75 0xE8           /*      jnz  top                */ \
+    0x89 0xDA           /* done: mov dx,bx              */ \
+    parm [si] [bx] value [dx ax] modify exact [ax bx cx dx si];
+
+static void flash_tx_block(const unsigned char *buf, unsigned n)
+{
+    if (n) flash_tx_loop(buf, n);
+}
+
+static unsigned flash_rx_cmp(const unsigned char *buf, unsigned n, unsigned *got)
+{
+    unsigned long r;
+    if (n == 0) return 0;
+    r = flash_rx_loop(buf, n);
+    *got = (unsigned) r & 0xFFu;
+    return n - (unsigned)(r >> 16);
+}
+
+#else /* Turbo C: SI is saved by hand -- Turbo C expects it preserved. */
+
 static unsigned blk_left, blk_ax;
 
 static void flash_tx_block(const unsigned char *buf, unsigned n)
@@ -455,6 +611,8 @@ static unsigned flash_rx_cmp(const unsigned char *buf, unsigned n, unsigned *got
     return n - blk_left;
 }
 
+#endif
+
 /* The compressed .VUP is read into memory up front (defined below). */
 #define VUP_HAVE_FILEBUF
 static unsigned long vup_file_load(FILE *f, unsigned long n,
@@ -466,7 +624,7 @@ static void vup_file_read(unsigned long off, unsigned char *b, unsigned n);
 /* Read the compressed data in 32 KB DOS reads straight into a far buffer:
    DOS can then transfer whole runs of sectors, where 512-byte reads through
    stdio cost the PCjr's floppy (no DMA) a lot more per sector. */
-static unsigned char huge *vup_zbuf;
+static void far *vup_zbuf;
 
 static unsigned long vup_file_load(FILE *f, unsigned long n,
                                    void (*prog)(int, unsigned long, unsigned long))
@@ -474,26 +632,36 @@ static unsigned long vup_file_load(FILE *f, unsigned long n,
     unsigned long got = 0;
     unsigned want, nr;
     unsigned char far *d;
+    int fd = fileno(f);
+    long hpos;
 
-    vup_zbuf = (unsigned char huge *) farmalloc(n ? n : 1);
+    vup_zbuf = big_alloc(n ? n : 1);
     if (!vup_zbuf) return 0;
-    fseek(f, (long) VUP_HDR_LEN, SEEK_SET);   /* drops stdio's read-ahead */
+    /* stdio has read ahead past the header, and fseek() may only move within
+       its buffer (OpenWatcom's does), so put the DOS handle at the data by
+       hand -- and back where stdio left it if this falls back to stdio. */
+    fseek(f, (long) VUP_HDR_LEN, SEEK_SET);
+    hpos = lseek(fd, 0L, SEEK_CUR);
+    lseek(fd, (long) VUP_HDR_LEN, SEEK_SET);
     while (got < n) {
         want = (n - got > 0x8000UL) ? 0x8000u : (unsigned)(n - got);
-        d = (unsigned char far *)(vup_zbuf + got);  /* normalized: no segment wrap */
-        if (_dos_read(fileno(f), d, want, &nr) != 0 || nr == 0) break;
+        d = big_at(vup_zbuf, got);                  /* normalized: no segment wrap */
+        if (_dos_read(fd, d, want, &nr) != 0 || nr == 0) break;
         got += nr;
         if (prog) prog('R', got, n);
         if (nr < want) break;
     }
-    if (got == 0) { farfree(vup_zbuf); vup_zbuf = 0; }
+    if (got == 0) {
+        big_free(vup_zbuf);
+        vup_zbuf = 0;
+        lseek(fd, hpos, SEEK_SET);
+    }
     return got;
 }
 
 static void vup_file_read(unsigned long off, unsigned char *b, unsigned n)
 {
-    unsigned char far *s = (unsigned char far *)(vup_zbuf + off);
-    movedata(FP_SEG(s), FP_OFF(s), _DS, (unsigned) b, n);
+    big_get(vup_zbuf, off, b, n);
 }
 
 /* Print the ASCII bytes packed (low-byte-first) into a CPUID string leaf's
@@ -829,7 +997,7 @@ static int cmd_update(int argc, char *argv[])
     say("Update file %s\n", path);
     vup_progress = upd_progress;
     upd_last = -1;
-    mem_kb = farcoreleft() / 1024;   /* for the message if the image doesn't fit */
+    mem_kb = big_left() / 1024;   /* for the message if the image doesn't fit */
     t0 = upd_t_read = upd_t_dec = ticks();
     rc = vup_check(path, &h);
     t1 = ticks();
